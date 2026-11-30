@@ -14,6 +14,17 @@ INCLUDE = [[10, 10], [80, 10], [80, 60], [10, 60]]
 EXCLUDE = [[20, 20], [30, 20], [30, 30], [20, 30]]
 
 
+@pytest.fixture(scope="module")
+def tk_application():
+    import tkinter as tk
+
+    # Reuse one interpreter, as in the application; test windows are Toplevels.
+    application = tk.Tk()
+    application.withdraw()
+    yield application
+    application.destroy()
+
+
 def test_document_starts_excluded_and_exclusions_override_later_inclusions():
     document = MaskDocument((80, 100))
     assert not document.mask().any()
@@ -139,14 +150,61 @@ def test_masks_follow_exif_oriented_target_dimensions(tmp_path):
 @pytest.mark.skipif(
     os.environ.get("COASTSNAP_TEST_GUI") != "1", reason="Needs Tk and a desktop/Xvfb display"
 )
-def test_tk_click_zoom_pan_undo_and_save_roundtrip(tmp_path, monkeypatch):
+@pytest.mark.parametrize("delayed_layout", [False, True])
+@pytest.mark.parametrize("suffix", [".png", ".jpg"])
+def test_editor_shows_target_on_first_open_without_manual_fit(
+    tmp_path, delayed_layout, suffix, tk_application
+):
+    import tkinter as tk
+
+    from coastsnap_align.mask_editor import MaskEditor
+
+    target = tmp_path / ("target" + suffix)
+    Image.new("RGB", (1600, 1200), (180, 120, 60)).save(target)
+    root = tk.Toplevel(tk_application)
+    try:
+        if delayed_layout:
+            root.withdraw()
+        editor = MaskEditor(root, target, tmp_path / "mask.png")
+        root.update()
+        if delayed_layout:
+            root.deiconify()
+            root.update()
+        width, height = editor.canvas.winfo_width(), editor.canvas.winfo_height()
+        # Launch normally, without the explicit fit() that older GUI tests used.
+        assert max(1600 * editor.zoom / width, 1200 * editor.zoom / height) > 0.9
+        center = np.array([width, height]) / 2
+        np.testing.assert_allclose(editor.image_point(*center), [799.5, 599.5], atol=1)
+        # Check the pixels actually sent to Tk, not just the widget's dimensions.
+        pixel = root.tk.call(str(editor._photo), "get", width // 2, height // 2)
+        assert tuple(pixel) == tuple(editor.image[600, 800])
+        assert not editor.document.mask().any()
+        editor.view.set("Image")
+        editor.refresh()
+        root.update()
+        pixel = root.tk.call(str(editor._photo), "get", width // 2, height // 2)
+        assert tuple(pixel) == tuple(editor.image[600, 800])
+        # Resizing after startup must not discard a user's zoom/pan.
+        editor.zoom_at(1.5)
+        zoom = editor.zoom
+        root.geometry("1100x720")
+        root.update()
+        assert editor.zoom == zoom
+    finally:
+        root.destroy()
+
+
+@pytest.mark.skipif(
+    os.environ.get("COASTSNAP_TEST_GUI") != "1", reason="Needs Tk and a desktop/Xvfb display"
+)
+def test_tk_click_zoom_pan_undo_and_save_roundtrip(tmp_path, monkeypatch, tk_application):
     import tkinter as tk
 
     from coastsnap_align.mask_editor import MaskEditor
 
     target, output = tmp_path / "target.png", tmp_path / "mask.png"
     Image.fromarray(np.full((80, 100, 3), 180, np.uint8)).save(target)
-    root = tk.Tk()
+    root = tk.Toplevel(tk_application)
     try:
         editor = MaskEditor(root, target, output)
         root.update()

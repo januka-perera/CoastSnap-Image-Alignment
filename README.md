@@ -77,7 +77,9 @@ Open the local desktop polygon editor:
 coastsnap-align mask --interactive --target data/target.jpg --output data/target_mask.png
 ```
 
-The editor starts with everything excluded. Select **Include stable features**,
+The editor starts with everything excluded, while keeping the target photograph
+visible for drawing. The **Mask** view stays black until you include a region.
+Select **Include stable features**,
 then click around a stable region. Press **Enter**, right-click, double-click,
 or click the first vertex to finish the polygon. Add more included regions as
 needed. Switch to **Exclude an area** to cut holes out of those regions;

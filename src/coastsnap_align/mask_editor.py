@@ -131,6 +131,7 @@ class MaskEditor:
         self._pan = None
         self._space = False
         self._render_pending = False
+        self._initial_fit_pending = True
         self.kind = tk.StringVar(value="include")
         self.view = tk.StringVar(value="Overlay")
         self.status = tk.StringVar(value="Draw a polygon around a stable region to begin.")
@@ -226,7 +227,7 @@ class MaskEditor:
             fill="x", pady=2
         )
         ttk.Button(buttons, text="Save mask  [Ctrl+S]", command=self.save).pack(fill="x", pady=2)
-        self.canvas.bind("<Configure>", lambda event: self.schedule_render())
+        self.canvas.bind("<Configure>", self.configure_canvas)
         self.canvas.bind("<Button-1>", self.click)
         self.canvas.bind("<B1-Motion>", self.pan_motion)
         self.canvas.bind("<ButtonRelease-1>", self.end_pan)
@@ -259,11 +260,23 @@ class MaskEditor:
         self.canvas.configure(cursor="fleur" if pressed else "crosshair")
 
     def fit(self):
-        width, height = max(self.canvas.winfo_width(), 1), max(self.canvas.winfo_height(), 1)
+        width, height = self.canvas.winfo_width(), self.canvas.winfo_height()
+        if width <= 1 or height <= 1:
+            # Tk lays out widgets asynchronously. A Configure event will retry
+            # once a real viewport exists, including after mapping a hidden window.
+            self._initial_fit_pending = True
+            return
         h, w = self.image.shape[:2]
         self.zoom = 0.96 * min(width / w, height / h)
         self.offset = (np.array([width, height]) - np.array([w, h]) * self.zoom) / 2
+        self._initial_fit_pending = False
         self.schedule_render()
+
+    def configure_canvas(self, event):
+        if self._initial_fit_pending:
+            self.fit()
+        else:
+            self.schedule_render()
 
     def zoom_at(self, factor, anchor=None):
         if anchor is None:
@@ -385,7 +398,9 @@ class MaskEditor:
             self._preview = Image.fromarray(self.image)
         else:
             overlay = self.image.copy()
-            overlay[~mask] //= 3
+            # An empty mask must not obscure the photograph the user needs to draw on.
+            if mask.any():
+                overlay[~mask] //= 3
             overlay[mask] = ((overlay[mask].astype(np.uint16) * 3 + [40, 210, 150]) // 4).astype(
                 np.uint8
             )
