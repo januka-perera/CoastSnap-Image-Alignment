@@ -14,8 +14,9 @@ class RunConfig:
     methods: tuple[str, ...] = ("lightglue", "flexglue")
     device: str = "cuda"
     recursive: bool = False
-    max_image_size: int = 1600
-    max_keypoints: int = 4096
+    accuracy_mode: str = "standard"
+    max_image_size: int | None = None
+    max_keypoints: int | None = None
     model: str = "homography"
     ransac_threshold: float = 3.0
     ransac_confidence: float = 0.999
@@ -31,9 +32,34 @@ class RunConfig:
     save_aligned: bool = True
     save_diagnostics: bool = True
     flex_sparse: bool = False
-    flex_descriptor_size: int = 512
+    flex_descriptor_size: int | None = None
+    flex_refine: bool | None = None
+    flex_refine_size: int | None = None
+    lightglue_depth_confidence: float | None = None
+    lightglue_width_confidence: float | None = None
+    target_keypoint_multiplier: int | None = None
+    target_grid_size: int | None = None
     match_threshold: float = 0.1
     backend_options: dict[str, dict] = field(default_factory=dict)
+
+    def __post_init__(self):
+        if self.accuracy_mode not in ("standard", "accurate"):
+            raise ValueError("accuracy_mode must be standard or accurate")
+        accurate = self.accuracy_mode == "accurate"
+        defaults = {
+            "max_image_size": 2400 if accurate else 1600,
+            "max_keypoints": 8192 if accurate else 4096,
+            "flex_descriptor_size": 768 if accurate else 512,
+            "flex_refine": accurate,
+            "flex_refine_size": 768 if accurate else 512,
+            "lightglue_depth_confidence": -1.0 if accurate else 0.95,
+            "lightglue_width_confidence": -1.0 if accurate else 0.99,
+            "target_keypoint_multiplier": 4 if accurate else 1,
+            "target_grid_size": 8 if accurate else 0,
+        }
+        for name, value in defaults.items():
+            if getattr(self, name) is None:
+                setattr(self, name, value)
 
     @classmethod
     def from_dict(cls, data):
@@ -50,6 +76,8 @@ class RunConfig:
         return cfg
 
     def validate(self):
+        if self.accuracy_mode not in ("standard", "accurate"):
+            raise ValueError("accuracy_mode must be standard or accurate")
         for name in ("target", "images", "mask", "output"):
             if not isinstance(getattr(self, name), str) or not getattr(self, name):
                 raise ValueError(f"{name} is required")
@@ -72,6 +100,8 @@ class RunConfig:
             "min_matches",
             "min_inliers",
             "flex_descriptor_size",
+            "flex_refine_size",
+            "target_keypoint_multiplier",
         ):
             value = getattr(self, name)
             if type(value) is not int or value < 1:
@@ -80,6 +110,18 @@ class RunConfig:
             raise ValueError("min_matches and min_inliers must be at least 4")
         if self.flex_descriptor_size % 8:
             raise ValueError("flex_descriptor_size must be divisible by 8")
+        if self.flex_refine_size % 8:
+            raise ValueError("flex_refine_size must be divisible by 8")
+        if type(self.target_grid_size) is not int or self.target_grid_size < 0:
+            raise ValueError("target_grid_size must be zero (disabled) or a positive integer")
+        for name in ("lightglue_depth_confidence", "lightglue_width_confidence"):
+            value = getattr(self, name)
+            if (
+                type(value) not in (int, float)
+                or not math.isfinite(value)
+                or not (value == -1 or 0 <= value <= 1)
+            ):
+                raise ValueError(f"{name} must be -1 (disabled) or between zero and one")
         for name in ("ransac_threshold", "max_median_error"):
             value = getattr(self, name)
             if not isinstance(value, (float, int)) or not math.isfinite(value) or value <= 0:
@@ -102,7 +144,14 @@ class RunConfig:
             raise ValueError("ransac_confidence must be strictly between zero and one")
         if type(self.seed) is not int or not 0 <= self.seed < 2**31:
             raise ValueError("seed must be a nonnegative 32-bit signed integer")
-        for name in ("recursive", "warmup", "save_aligned", "save_diagnostics", "flex_sparse"):
+        for name in (
+            "recursive",
+            "warmup",
+            "save_aligned",
+            "save_diagnostics",
+            "flex_sparse",
+            "flex_refine",
+        ):
             if type(getattr(self, name)) is not bool:
                 raise ValueError(f"{name} must be true or false")
         if not isinstance(self.backend_options, dict) or any(

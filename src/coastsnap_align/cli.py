@@ -21,6 +21,11 @@ def parser():
     run.add_argument("--methods", nargs="+", help="Backend names (default: lightglue flexglue)")
     run.add_argument("--device", help="cuda (default), cuda:N, or cpu")
     run.add_argument("--model", choices=("homography", "affine", "similarity"))
+    run.add_argument(
+        "--accuracy-mode",
+        choices=("standard", "accurate"),
+        help="Matching preset; explicit JSON/CLI settings override preset defaults",
+    )
     for name in (
         "max_image_size",
         "max_keypoints",
@@ -29,6 +34,9 @@ def parser():
         "seed",
         "ransac_iterations",
         "flex_descriptor_size",
+        "flex_refine_size",
+        "target_keypoint_multiplier",
+        "target_grid_size",
     ):
         run.add_argument("--" + name.replace("_", "-"), type=int)
     for name in (
@@ -39,9 +47,18 @@ def parser():
         "min_overlap",
         "min_coverage",
         "match_threshold",
+        "lightglue_depth_confidence",
+        "lightglue_width_confidence",
     ):
         run.add_argument("--" + name.replace("_", "-"), type=float)
-    for name in ("recursive", "warmup", "save_aligned", "save_diagnostics", "flex_sparse"):
+    for name in (
+        "recursive",
+        "warmup",
+        "save_aligned",
+        "save_diagnostics",
+        "flex_sparse",
+        "flex_refine",
+    ):
         run.add_argument(
             "--" + name.replace("_", "-"), action=argparse.BooleanOptionalAction, default=None
         )

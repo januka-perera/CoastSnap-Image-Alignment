@@ -4,6 +4,7 @@ import numpy as np
 
 from ..images import points_in_mask
 from .base import Matches
+from .selection import select_target_keypoints
 
 
 class GlueBackend:
@@ -31,8 +32,25 @@ class GlueBackend:
             .eval()
             .to(self.device)
         )
+        target_budget = config.max_keypoints * config.target_keypoint_multiplier
+        self.target_detector = (
+            self.detector
+            if target_budget == config.max_keypoints
+            else (
+                SuperPoint(
+                    max_num_keypoints=target_budget, origin="corner" if self.offset else "center"
+                )
+                .eval()
+                .to(self.device)
+            )
+        )
         if name == "lightglue":
-            self.matcher = LightGlue(features="superpoint", filter_threshold=config.match_threshold)
+            self.matcher = LightGlue(
+                features="superpoint",
+                filter_threshold=config.match_threshold,
+                depth_confidence=config.lightglue_depth_confidence,
+                width_confidence=config.lightglue_width_confidence,
+            )
         else:
             try:
                 from flexglue import FlexGlue
@@ -41,6 +59,8 @@ class GlueBackend:
             self.matcher = FlexGlue(
                 filter_threshold=config.match_threshold,
                 describe_resize=config.flex_descriptor_size,
+                refine=config.flex_refine,
+                refine_resize=config.flex_refine_size,
                 mp="float16" if self.device.type == "cuda" else None,
             )
         self.matcher = self.matcher.eval().to(self.device)
@@ -64,15 +84,27 @@ class GlueBackend:
     def prepare_target(self, image, mask):
         with self.torch.inference_mode():
             self.target_image = self._tensor(image)
-            features = self.detector.extract(self.target_image, resize=None)
-            keep = points_in_mask(self._numpy(features["keypoints"][0]) - self.offset, mask)
-            keep = self.torch.as_tensor(keep, device=self.device)
+            features = self.target_detector.extract(self.target_image, resize=None)
+            points = self._numpy(features["keypoints"][0]) - self.offset
+            if "keypoint_scores" in features:
+                scores = self._numpy(features["keypoint_scores"][0])
+            else:
+                scores = np.ones(len(points))
+            selected = select_target_keypoints(
+                points, scores, mask, self.config.max_keypoints, self.config.target_grid_size
+            )
+            keep = self.torch.as_tensor(selected, device=self.device, dtype=self.torch.long)
             # Explicit fields: image_size must never be mistaken for a per-point field.
             for key in ("keypoints", "descriptors", "keypoint_scores"):
                 if key in features:
                     features[key] = features[key][:, keep]
             self.target_features = features
-            self.target_count = int(keep.sum().item())
+            self.target_count = len(selected)
+            self.target_stats = {
+                "target_detected_keypoints": len(points),
+                "target_mask_eligible_keypoints": int(points_in_mask(points, mask).sum()),
+                "target_selected_keypoints": self.target_count,
+            }
 
     def match(self, image):
         with self.torch.inference_mode():
@@ -81,9 +113,14 @@ class GlueBackend:
             source_count = features["keypoints"].shape[1]
             if self.target_count == 0 or source_count == 0:
                 return Matches(
-                    np.empty((0, 2)), np.empty((0, 2)), np.empty(0), source_count, self.target_count
+                    np.empty((0, 2)),
+                    np.empty((0, 2)),
+                    np.empty(0),
+                    source_count,
+                    self.target_count,
+                    self.target_stats.copy(),
                 )
-            metadata = {}
+            metadata = self.target_stats.copy()
             if self.name == "lightglue":
                 prediction = self.matcher({"image0": features, "image1": self.target_features})
                 indices = prediction["matches"][0]

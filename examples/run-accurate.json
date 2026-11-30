@@ -1,0 +1,11 @@
+{
+  "target": "../data/target.jpg",
+  "images": "../data/images",
+  "mask": "../data/target_mask.png",
+  "output": "../results/comparison-accurate-001",
+  "methods": ["lightglue", "flexglue"],
+  "device": "cuda",
+  "accuracy_mode": "accurate",
+  "model": "homography",
+  "seed": 42
+}

@@ -168,6 +168,65 @@ means at least one method accepted none (inspect the retained results); `2`
 means a configuration, input or fatal I/O error. Individual rejected/error pairs
 are always reported, even when the command exits successfully overall.
 
+## Accuracy matching preset
+
+To try the more compute-intensive matching options, add `--accuracy-mode accurate`
+to a run, or use [examples/run-accurate.json](examples/run-accurate.json):
+
+```bash
+coastsnap-align run --config examples/run-accurate.json
+```
+
+| Setting | Standard preset | Accurate preset |
+| --- | --- | --- |
+| Maximum working image long side | 1600 | 2400 |
+| Source / selected target keypoint cap | 4096 | 8192 |
+| Target detection candidate cap, before masking | 4096 | 32768 |
+| Target selection after masking | Detector order | Balance across an 8 × 8 image grid |
+| LightGlue early stopping / point pruning | 0.95 / 0.99 | Disabled / disabled |
+| FlexGlue descriptor long side | 512 | 768 |
+| FlexGlue RoMa v2 refinement | Off | On, long side 768 |
+
+The accurate preset retains the same transform model, RANSAC settings and quality
+gates. It is an experimental configuration to compare with standard mode, not a
+guarantee of better registration on a given dataset. Test a representative subset
+first; memory use and matching time increase. FlexGlue refinement downloads an
+additional upstream RoMa v2 checkpoint (about 1.1 GB) on first use into
+`TORCH_HOME` / PyTorch's cache and requires additional host memory during loading.
+The upstream refiner uses bfloat16 autocast; if unsupported by the processing
+device, disable it with `--no-flex-refine` while retaining the other options.
+
+Target detection considers up to four times the selected-point budget, filters
+those candidates by the target mask, and chooses spatially distributed points
+inside it. Selection takes the strongest point from each occupied cell before
+considering the next rank in each cell. Sparse cells do not reserve unused quota.
+No candidates outside the mask enter matching, and source detection keeps the
+normal keypoint cap. This does not guarantee that the mask contains enough
+detectable features. JSONL `backend_metadata` records detected, mask-eligible
+and selected target counts; the resolved settings are in `manifest.json`.
+
+Every preset value can be overridden using JSON or CLI arguments:
+
+```bash
+# Retain full-depth LightGlue and balanced target selection, but reduce resource use.
+coastsnap-align run --config examples/run-accurate.json --max-keypoints 4096 --flex-descriptor-size 512 --no-flex-refine --output results/accurate-lower-memory
+```
+
+The precedence is **CLI settings → JSON settings → preset defaults**. In
+particular, `examples/run.json` explicitly sets the standard image/keypoint sizes:
+adding `--accuracy-mode accurate` to that file keeps its explicit sizes. Use
+`examples/run-accurate.json` for the complete preset or override those sizes on
+the command line. The manifest stores the effective values, including overrides.
+
+Individual controls include `--flex-refine` / `--no-flex-refine`,
+`--flex-refine-size`, `--flex-descriptor-size`,
+`--lightglue-depth-confidence`, `--lightglue-width-confidence`,
+`--target-keypoint-multiplier`, and `--target-grid-size`.
+For LightGlue, `-1` disables each adaptive mechanism. For target selection, grid
+size `0` disables balancing and multiplier `1` disables additional candidates.
+Changing the preset or its overrides does not change match confidence calibration
+or establish independent alignment accuracy. Compare the same images and masks.
+
 ## Outputs and metrics
 
 ```text
@@ -290,6 +349,18 @@ python scripts/smoke_matchers.py --device cuda --output results/neural-smoke
 This creates a textured synthetic image and translated source, runs both neural
 backends and evaluates each recovered transform on a separate regular grid.
 It is an integration check, not a CoastSnap performance benchmark.
+
+To exercise full-depth matching, balanced target selection and RoMa refinement:
+
+```bash
+python scripts/smoke_matchers.py --device cuda --accuracy-mode accurate --output results/neural-smoke-accurate
+```
+
+The smoke script caps working images at 640 pixels and keypoints at 1024 to keep
+the integration test manageable. For a smaller CPU refinement check, add
+`--device cpu --flex-descriptor-size 384 --flex-refine-size 384`. These overrides
+are recorded in its comparison manifest; this is not a measurement of the full
+accurate preset's GPU performance.
 
 Adapters follow the upstream [LightGlue](https://github.com/cvg/LightGlue) and
 [FlexGlue](https://github.com/cvg/FlexGlue) inference interfaces. Detector/matcher

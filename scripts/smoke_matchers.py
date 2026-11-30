@@ -17,6 +17,9 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--device", default="cuda")
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--accuracy-mode", choices=("standard", "accurate"), default="standard")
+    parser.add_argument("--flex-descriptor-size", type=int)
+    parser.add_argument("--flex-refine-size", type=int)
     args = parser.parse_args()
     root = args.output.resolve()
     if root.exists():
@@ -48,6 +51,9 @@ def main():
         device=args.device,
         max_image_size=640,
         max_keypoints=1024,
+        accuracy_mode=args.accuracy_mode,
+        flex_descriptor_size=args.flex_descriptor_size,
+        flex_refine_size=args.flex_refine_size,
     )
     summary = run(config)
     rows = [
