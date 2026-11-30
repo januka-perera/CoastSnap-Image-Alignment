@@ -14,17 +14,6 @@ INCLUDE = [[10, 10], [80, 10], [80, 60], [10, 60]]
 EXCLUDE = [[20, 20], [30, 20], [30, 30], [20, 30]]
 
 
-@pytest.fixture(scope="module")
-def tk_application():
-    import tkinter as tk
-
-    # Reuse one interpreter, as in the application; test windows are Toplevels.
-    application = tk.Tk()
-    application.withdraw()
-    yield application
-    application.destroy()
-
-
 def test_document_starts_excluded_and_exclusions_override_later_inclusions():
     document = MaskDocument((80, 100))
     assert not document.mask().any()

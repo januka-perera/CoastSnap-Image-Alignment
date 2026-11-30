@@ -71,6 +71,16 @@ def parser():
         "--interactive", action="store_true", help="Open the desktop polygon editor"
     )
     mask.add_argument("--output", type=Path, required=True)
+    view = sub.add_parser("view", help="Step through a photo folder with background preloading")
+    view.add_argument(
+        "--images", type=Path, required=True, help="Folder of collected aligned photos"
+    )
+    view.add_argument(
+        "--preload", type=int, default=3, help="Nearby photos to preload in each direction"
+    )
+    view.add_argument(
+        "--cache-mb", type=int, default=128, help="Display-sized photo cache budget in MiB"
+    )
     sub.add_parser("methods", help="List built-in and installed plugin backends")
     sub.add_parser(
         "doctor", help="Report package versions and CUDA availability without loading weights"
@@ -123,6 +133,10 @@ def main(argv=None):
             else:
                 polygon_mask(args.target, args.polygons, args.output)
                 print(f"Saved mask and preview to {args.output.parent.resolve()}")
+        elif args.command == "view":
+            from .viewer import launch_viewer
+
+            launch_viewer(args.images, preload=args.preload, cache_mb=args.cache_mb)
         else:
             from .pipeline import run
 

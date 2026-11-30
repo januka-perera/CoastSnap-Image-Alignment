@@ -308,6 +308,41 @@ undistortion or shoreline extraction is performed. A single homography may be
 insufficient with camera translation, scene depth, changing phone intrinsics or
 lens distortion; mask coverage does not guarantee accuracy on the beach.
 
+## Scroll through aligned photos
+
+Use the simple local folder viewer to step through your collected aligned PNGs:
+
+```powershell
+coastsnap-align view --images "C:\CoastSnap\results\comparison-accurate-001\aligned_flexglue"
+```
+
+Use **Left / Right** or **Previous / Next** to change photos. The current filename
+and position in the folder are shown underneath. Photos are fitted to the window
+without changing their aspect ratio; aligned photos with matching dimensions
+keep the same scale and position between frames. There are no fades/transitions.
+
+The viewer decodes nearby photos on a background thread and caches display-sized
+copies. If the next photo is not ready, the current photo and its filename stay
+visible until it can be replaced. A corrupt/unreadable file shows an error in
+the status line and you can continue to the next photo.
+
+Open each collected method folder separately. The viewer reads image files
+directly inside the chosen folder, in natural filename order (2 before 10).
+It does not recursively include registration diagnostics from method subfolders.
+It only reads your files and requires Tkinter and a desktop display, like the
+mask editor; it needs no GPU or additional Python dependencies.
+
+By default it preloads three nearby photos in each direction with a 128 MiB
+cache budget. To use a larger buffer:
+
+```powershell
+coastsnap-align view --images "C:\CoastSnap\results\comparison-accurate-001\aligned_lightglue" --preload 6 --cache-mb 256
+```
+
+The budget applies to decoded display copies; one current frame may exceed it
+if the display itself is larger. Background decoding and the displayed Tk image
+also need temporary memory. Close the viewer with its window close button or Esc.
+
 ## Add another registration method
 
 Implement the small [backend protocol](src/coastsnap_align/backends/base.py):
