@@ -13,4 +13,10 @@ jobs:
           python-version: ${{ matrix.python }}
       - run: python -m pip install -e '.[dev]'
       - run: ruff check .
-      - run: pytest -q
+      - name: Install GUI test display
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y python3-tk xvfb
+      - run: xvfb-run -a pytest -q
+        env:
+          COASTSNAP_TEST_GUI: '1'

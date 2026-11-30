@@ -69,7 +69,44 @@ applied, and masks are never silently stretched to fit a mismatched target.
 Use RGB/8-bit image inputs; higher-depth inputs are converted to RGB/8-bit.
 Common JPEG, PNG, TIFF, BMP and WebP files are discovered by extension.
 
-You can paint a binary mask in any image editor or define polygons in JSON.
+### Draw the mask interactively
+
+Open the local desktop polygon editor:
+
+```bash
+coastsnap-align mask --interactive --target data/target.jpg --output data/target_mask.png
+```
+
+The editor starts with everything excluded. Select **Include stable features**,
+then click around a stable region. Press **Enter**, right-click, double-click,
+or click the first vertex to finish the polygon. Add more included regions as
+needed. Switch to **Exclude an area** to cut holes out of those regions;
+exclusions always override inclusions, regardless of drawing order. To start
+with everything included instead, click **Include whole image**.
+
+- Scroll to zoom; middle-drag or Shift-drag to pan. **Fit image** restores the full view.
+- Use **Backspace** to remove a draft vertex, **Esc** to cancel a draft, and
+  **Ctrl+Z** to undo a vertex or the last completed region edit.
+- Select a region in the list to delete it. Switch between **Overlay**, **Mask**
+  and **Image** views to check your selection.
+- Click **Save mask** or press **Ctrl+S**. **Save as…** selects another destination.
+
+Saving produces the original-resolution `target_mask.png`, a darkened-region
+`target_mask_preview.png`, and editable `target_mask_polygons.json`. Use
+**Open polygons…** to reload that JSON in the editor, or pass it to the existing
+`--polygons` command. Zoom and pan do not change saved coordinates or image size.
+Unfinished or empty masks cannot be saved; replacing existing output files and
+closing with unsaved changes prompt for confirmation.
+
+The editor runs locally without PyTorch or a GPU and needs a desktop display and
+Tkinter (included with standard Windows Python; on Ubuntu install `python3-tk`
+if missing). For mask creation alone, `python -m pip install -e .` is sufficient.
+Create the mask on your desktop and copy it with the target to a headless GPU
+machine; registration and JSON mask creation do not need a display.
+
+### Create a mask from JSON
+
+You can also paint a binary mask in any image editor or define polygons in JSON.
 Copy and edit [the polygon example](examples/mask_polygons.json) to your own image
 dimensions. Coordinates are `[x, y]` in the upright original target, with `(0,0)`
 at the center of the top-left pixel. Multiple inclusion polygons are combined;

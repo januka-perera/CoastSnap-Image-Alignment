@@ -46,9 +46,13 @@ def parser():
             "--" + name.replace("_", "-"), action=argparse.BooleanOptionalAction, default=None
         )
     run.add_argument("--verbose", action="store_true")
-    mask = sub.add_parser("mask", help="Create a binary mask and preview from polygon JSON")
+    mask = sub.add_parser("mask", help="Draw a target mask interactively or load polygon JSON")
     mask.add_argument("--target", type=Path, required=True)
-    mask.add_argument("--polygons", type=Path, required=True)
+    mask_source = mask.add_mutually_exclusive_group(required=True)
+    mask_source.add_argument("--polygons", type=Path, help="Rasterize polygons from JSON")
+    mask_source.add_argument(
+        "--interactive", action="store_true", help="Open the desktop polygon editor"
+    )
     mask.add_argument("--output", type=Path, required=True)
     sub.add_parser("methods", help="List built-in and installed plugin backends")
     sub.add_parser(
@@ -86,14 +90,22 @@ def main(argv=None):
 
             print(json.dumps(environment(), indent=2))
         elif args.command == "mask":
-            from .images import polygon_mask
+            from .images import mask_output_paths, polygon_mask
 
             if args.output.suffix.lower() != ".png":
                 raise ValueError("Use a .png output for a lossless binary mask")
-            if args.output.resolve() in {args.target.resolve(), args.polygons.resolve()}:
+            inputs = {args.target.resolve()}
+            if args.polygons:
+                inputs.add(args.polygons.resolve())
+            if inputs & {path.resolve() for path in mask_output_paths(args.output)}:
                 raise ValueError("Mask output must not overwrite an input")
-            polygon_mask(args.target, args.polygons, args.output)
-            print(f"Saved mask and preview to {args.output.parent.resolve()}")
+            if args.interactive:
+                from .mask_editor import launch_mask_editor
+
+                launch_mask_editor(args.target, args.output)
+            else:
+                polygon_mask(args.target, args.polygons, args.output)
+                print(f"Saved mask and preview to {args.output.parent.resolve()}")
         else:
             from .pipeline import run
 

@@ -50,15 +50,17 @@ def points_in_mask(points: np.ndarray, mask: np.ndarray) -> np.ndarray:
     return valid
 
 
-def polygon_mask(target: Path, polygons: Path, output: Path):
-    """Rasterize JSON {include: [polygon, ...], exclude: [polygon, ...]}."""
-    import json
+def rasterize_polygons(shape, data, *, allow_empty=False):
+    """Shared polygon semantics: union inclusions, then subtract all exclusions.
 
-    data = json.loads(polygons.read_text(encoding="utf-8"))
+    Empty/absent inclusions mean the full image, preserving the JSON mask format.
+    The interactive editor explicitly supplies an inclusion before exporting.
+    """
     if not isinstance(data, dict) or set(data) - {"include", "exclude"}:
         raise ValueError("Polygon JSON accepts only include and exclude lists")
-    image = read_rgb(target)
-    h, w = image.shape[:2]
+    if any(not isinstance(data.get(key, []), list) for key in ("include", "exclude")):
+        raise ValueError("include and exclude must be lists of polygons")
+    h, w = shape[:2]
     mask = np.zeros((h, w), np.uint8) if data.get("include") else np.full((h, w), 255, np.uint8)
     for key, value in (("include", 255), ("exclude", 0)):
         for polygon in data.get(key, []):
@@ -68,10 +70,33 @@ def polygon_mask(target: Path, polygons: Path, output: Path):
             if (pts < 0).any() or (pts[:, 0] > w - 1).any() or (pts[:, 1] > h - 1).any():
                 raise ValueError("Polygon vertices must lie inside the oriented target image")
             cv2.fillPoly(mask, [np.rint(pts).astype(np.int32)], value)
-    if not mask.any():
+    if not allow_empty and not mask.any():
         raise ValueError("Polygon mask contains no included pixels")
+    return mask
+
+
+def mask_output_paths(output: Path):
+    return output, output.with_name(output.stem + "_preview.png")
+
+
+def save_mask(image, mask, output: Path):
+    """Save full-resolution binary PNG and the matching darkened-region preview."""
+    if output.suffix.lower() != ".png":
+        raise ValueError("Use a .png output for a lossless binary mask")
+    if mask.shape != image.shape[:2] or not mask.any():
+        raise ValueError("Mask must match the target dimensions and include at least one pixel")
     output.parent.mkdir(parents=True, exist_ok=True)
-    Image.fromarray(mask).save(output)
+    Image.fromarray((mask != 0).astype(np.uint8) * 255).save(output)
     preview = image.copy()
     preview[mask == 0] = preview[mask == 0] // 4
     Image.fromarray(preview).save(output.with_name(output.stem + "_preview.png"))
+
+
+def polygon_mask(target: Path, polygons: Path, output: Path):
+    """Rasterize JSON {include: [polygon, ...], exclude: [polygon, ...]}."""
+    import json
+
+    data = json.loads(polygons.read_text(encoding="utf-8"))
+    image = read_rgb(target)
+    mask = rasterize_polygons(image.shape, data)
+    save_mask(image, mask, output)
