@@ -343,6 +343,34 @@ The budget applies to decoded display copies; one current frame may exceed it
 if the display itself is larger. Background decoding and the displayed Tk image
 also need temporary memory. Close the viewer with its window close button or Esc.
 
+## Compare each aligned photo with the target
+
+The separate `compare` command adds a same-position target toggle to the simple
+preloading viewer:
+
+```powershell
+coastsnap-align compare --target "C:\CoastSnap\target.jpg" --images "C:\CoastSnap\results\comparison-accurate-001\aligned_flexglue"
+```
+
+- **Left / Right** or **Previous / Next**: step through the aligned folder.
+- **Space** or **Show target**: switch instantly between the current aligned
+  photo and the target, at the same scale and canvas position.
+- The next photo starts in aligned-photo view. If it is still loading, the
+  current display stays visible until it is ready.
+
+The mode label explicitly says **TARGET** or **ALIGNED PHOTO**. The filename and
+counter identify the aligned photo being assessed. The target is decoded once
+and retained in memory, so switching to it does not require reading it again.
+Nearby aligned photos use the same bounded background cache as `view`;
+`--preload` and `--cache-mb` are available here too. Resizing the window fits both
+images to the same viewport. No files are modified.
+
+Use the original target used for registration. Aligned photos must have the same
+EXIF-oriented dimensions as that target; mismatches are reported rather than
+silently stretched. A target stored in the chosen image folder is excluded from
+the photo sequence. Use the collected `aligned_lightglue` folder to review that
+method. The original `view` command remains available for photo-only review.
+
 ## Add another registration method
 
 Implement the small [backend protocol](src/coastsnap_align/backends/base.py):

@@ -24,10 +24,15 @@ def discover_photos(folder):
     return paths
 
 
-def decode_photo(path, bounds):
+def decode_photo(path, bounds, *, expected_size=None):
     """Decode/resize off the UI thread, retaining original aspect and orientation."""
     with Image.open(path) as source:
         image = ImageOps.exif_transpose(source).convert("RGB")
+        if expected_size is not None and image.size != expected_size:
+            raise ValueError(
+                f"Photo dimensions {image.size} differ from target dimensions {expected_size}; "
+                "choose images aligned to this target"
+            )
         image.thumbnail(bounds, Image.Resampling.LANCZOS)
         return image
 
@@ -150,6 +155,10 @@ class PhotoCache:
 
 
 class PhotoViewer:
+    navigation_help = (
+        "Left / Right: previous / next photo · nearby photos preload in the background"
+    )
+
     def __init__(self, root, paths, *, preload=3, cache_mb=128, cache=None):
         import tkinter as tk
         from tkinter import ttk
@@ -239,9 +248,7 @@ class PhotoViewer:
             return
         key = (self.requested_index, self._bounds)
         if key == self._display_key:
-            self.status.set(
-                "Left / Right: previous / next photo · nearby photos preload in the background"
-            )
+            self.status.set(self.navigation_help)
             return
         frame = self.cache.get(*key)
         if frame is None:
@@ -259,9 +266,7 @@ class PhotoViewer:
         name = self.paths[self.displayed_index].name
         self.caption.set(f"{self.displayed_index + 1} / {len(self.paths)} · {name}")
         self.root.title(f"CoastSnap photo viewer — {name}")
-        self.status.set(
-            "Left / Right: previous / next photo · nearby photos preload in the background"
-        )
+        self.status.set(self.navigation_help)
 
     def poll(self):
         if not self._closed:

@@ -81,6 +81,17 @@ def parser():
     view.add_argument(
         "--cache-mb", type=int, default=128, help="Display-sized photo cache budget in MiB"
     )
+    compare = sub.add_parser(
+        "compare", help="Step through aligned photos and toggle the target with Space"
+    )
+    compare.add_argument(
+        "--images", type=Path, required=True, help="Folder of collected aligned photos"
+    )
+    compare.add_argument(
+        "--target", type=Path, required=True, help="Original registration target image"
+    )
+    compare.add_argument("--preload", type=int, default=3)
+    compare.add_argument("--cache-mb", type=int, default=128)
     sub.add_parser("methods", help="List built-in and installed plugin backends")
     sub.add_parser(
         "doctor", help="Report package versions and CUDA availability without loading weights"
@@ -137,6 +148,12 @@ def main(argv=None):
             from .viewer import launch_viewer
 
             launch_viewer(args.images, preload=args.preload, cache_mb=args.cache_mb)
+        elif args.command == "compare":
+            from .comparison_viewer import launch_comparison
+
+            launch_comparison(
+                args.images, args.target, preload=args.preload, cache_mb=args.cache_mb
+            )
         else:
             from .pipeline import run
 
