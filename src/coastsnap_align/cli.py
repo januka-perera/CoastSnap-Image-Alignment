@@ -6,7 +6,7 @@ import logging
 from pathlib import Path
 
 from .backends import backend_names
-from .config import RunConfig, resolve_config_paths
+from .config import GraphConfig, RunConfig, resolve_config_paths
 
 
 def parser():
@@ -14,7 +14,7 @@ def parser():
         prog="coastsnap-align", description="Masked CoastSnap registration"
     )
     sub = result.add_subparsers(dest="command", required=True)
-    run = sub.add_parser("run", help="Align a directory and compare methods")
+    run = argparse.ArgumentParser(add_help=False)
     run.add_argument("--config", type=Path, help="JSON configuration file")
     for name in ("target", "images", "mask", "output"):
         run.add_argument(f"--{name}", help=f"{name} path")
@@ -63,6 +63,22 @@ def parser():
             "--" + name.replace("_", "-"), action=argparse.BooleanOptionalAction, default=None
         )
     run.add_argument("--verbose", action="store_true")
+    sub.add_parser("run", parents=[run], help="Align each image directly to one target")
+    graph = sub.add_parser(
+        "graph", parents=[run], help="Co-align using a masked homography graph and joint refinement"
+    )
+    for name in (
+        "graph_neighbors",
+        "graph_keyframes",
+        "graph_rounds",
+        "graph_max_points",
+        "graph_max_nfev",
+        "graph_mask_erosion",
+        "graph_cache_images",
+    ):
+        graph.add_argument("--" + name.replace("_", "-"), type=int)
+    for name in ("graph_cycle_threshold", "graph_loss_scale"):
+        graph.add_argument("--" + name.replace("_", "-"), type=float)
     mask = sub.add_parser("mask", help="Draw a target mask interactively or load polygon JSON")
     mask.add_argument("--target", type=Path, required=True)
     mask_source = mask.add_mutually_exclusive_group(required=True)
@@ -99,7 +115,7 @@ def parser():
     return result
 
 
-def config_from_args(args):
+def config_from_args(args, config_class=RunConfig):
     data = {}
     if args.config:
         path = args.config.resolve()
@@ -110,7 +126,7 @@ def config_from_args(args):
     for key, value in vars(args).items():
         if key not in {"command", "config", "verbose"} and value is not None:
             data[key] = value
-    return RunConfig.from_dict(data)
+    return config_class.from_dict(data)
 
 
 def main(argv=None):
@@ -154,6 +170,12 @@ def main(argv=None):
             launch_comparison(
                 args.images, args.target, preload=args.preload, cache_mb=args.cache_mb
             )
+        elif args.command == "graph":
+            from .graph_pipeline import run_graph
+
+            summary = run_graph(config_from_args(args, GraphConfig))
+            print(json.dumps(summary, indent=2))
+            return 0 if all(value["accepted"] > 0 for value in summary.values()) else 1
         else:
             from .pipeline import run
 

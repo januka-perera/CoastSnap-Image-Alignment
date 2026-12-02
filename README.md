@@ -1,11 +1,13 @@
 # CoastSnap image alignment
 
 An extensible Python package for registering a directory of CoastSnap photographs
-to one target image, using a target-space mask to select stable scene features.
+to a shared image frame, using a target-space mask to select stable scene features.
 The first two backends are **SuperPoint + LightGlue** and **SuperPoint + FlexGlue**.
 Each uses the same preprocessing, masked target keypoints, RANSAC transform model,
 quality thresholds, metrics and reports. Inference runs sequentially on one NVIDIA
 GPU, so models do not compete for GPU memory. CPU execution is also supported.
+Use `run` for independent single-target registration, or `graph` to connect images
+through neighbours and jointly refine their homographies.
 
 ## Install on the processing machine
 
@@ -167,6 +169,162 @@ Exit codes: `0` means every selected method accepted at least one image; `1`
 means at least one method accepted none (inspect the retained results); `2`
 means a configuration, input or fatal I/O error. Individual rejected/error pairs
 are always reported, even when the command exits successfully overall.
+
+## Co-align with a masked homography graph
+
+The separate `graph` workflow uses the same LightGlue and FlexGlue adapters,
+matching presets and target mask. Each method builds and optimizes its own graph.
+An image that cannot match the anchor directly can register through another image
+with a trusted path to it. The existing `run` workflow is unchanged.
+
+After updating an existing installation, install the new SciPy dependency into
+the same Python environment you use for registration:
+
+```powershell
+git pull
+python -m pip install -e .
+```
+
+Run both methods with accurate matching, using your own image and mask paths:
+
+```powershell
+python -m coastsnap_align graph --target "C:\CoastSnap\target.jpg" --images "C:\CoastSnap\images" --mask "C:\CoastSnap\target_mask.png" --output "C:\CoastSnap\results\graph-001" --methods lightglue flexglue --accuracy-mode accurate --device cuda
+```
+
+Alternatively edit [examples/run-graph.json](examples/run-graph.json), then run
+`coastsnap-align graph --config examples/run-graph.json`. That example selects
+the accurate preset, including FlexGlue refinement; the command's default preset
+is standard. The accurate preset's memory and download requirements below apply.
+Use `--no-flex-refine` if the processing device does not support its refiner.
+
+The selected `--target` is the **anchor**: its transform is fixed to identity to
+define output coordinates and remove the optimization's arbitrary frame. Draw
+the stable-land mask on this image with the existing interactive mask editor.
+There is no requirement for every photograph to match this image directly.
+The canvas remains the anchor's original, EXIF-oriented dimensions; this workflow
+does not produce an expanded panorama or a blended composite.
+
+The workflow proceeds as follows:
+
+1. Propose anchor-to-image links, nearby filename links and long-range keyframe
+   links. Defaults connect two neighbours on either side and three evenly spaced
+   source keyframes. Source order is lexicographic relative-path order, **not
+   EXIF capture time**. Use chronologically sortable names for meaningful local
+   links. Keyframes are chosen by position in this order, not visual quality.
+2. Starting at the anchor, match only against images with an established path.
+   Pull the anchor mask into each such image through its provisional homography
+   and erode it by two working pixels. Mask target features before matching;
+   check predicted correspondences against the original anchor mask afterwards.
+   A newly reached image gets a provisional source mask and the fit is checked
+   again before it can connect further images. Unknown-to-unknown links are
+   deferred because neither image has a trusted mask yet.
+3. Reject implausible pairwise fits using RANSAC, inlier count/ratio, fit residual,
+   mask overlap and feature coverage. Compare independently measured transforms
+   around triangles and remove the weakest link in inconsistent triangles.
+   Initialize global transforms using a maximum-quality spanning tree rooted
+   at the anchor.
+4. Jointly optimize the eight homography parameters of every connected source
+   using sparse, robust symmetric transfer residuals. Residuals are evaluated
+   in the endpoint images, scaled by their diagonals, with the anchor fixed.
+   This avoids rewarding a collapse of the common frame. Up to 200 spatially
+   distributed RANSAC inliers per link enter optimization. Reject globally
+   inconsistent links and solve again as needed. A nonconverged or geometrically
+   invalid refinement retains its tree initialization and records `used: false`
+   with a reason in `rounds.json`.
+5. Rebuild masks and matches using the refined transforms, then solve again
+   (two complete matching/refinement rounds by default). Each final output is
+   warped **once from its original photograph**. Transform composition during
+   initialization does not repeatedly resample images.
+
+Matching runs on the selected device; SciPy global refinement runs on the CPU.
+Pair proposals grow approximately linearly with image count for fixed neighbour
+and keyframe settings. Working images use a bounded cache; graph correspondences,
+metadata and the anchor remain in memory. Both rounds can take substantially
+longer than a single-target run. A sparse graph cannot rescue images with no
+reliable masked path to the anchor; these remain explicitly unregistered.
+
+All registration options from `run` are available to `graph`, but its geometric
+model must be `homography`. Additional JSON / CLI controls are:
+
+| CLI option | Default | Meaning |
+| --- | --- | --- |
+| `--graph-neighbors` | 2 | Nearby source links on either side in filename order |
+| `--graph-keyframes` | 3 | Evenly spaced source images linked to every source |
+| `--graph-rounds` | 2 | Complete masked matching and global refinement rounds |
+| `--graph-max-points` | 200 | Spatially distributed inlier cap per optimization edge |
+| `--graph-max-nfev` | 100 | Solver function evaluation limit per refinement |
+| `--graph-cycle-threshold` | 12 | Triangle disagreement / global edge rejection threshold in anchor-equivalent pixels |
+| `--graph-loss-scale` | 4 | Soft-L1 residual transition in anchor-equivalent pixels |
+| `--graph-mask-erosion` | 2 | Propagated-mask erosion radius in working-image pixels |
+| `--graph-cache-images` | 8 | Maximum number of cached working RGB images |
+
+Set neighbours and keyframes to zero to use anchor links alone. Increasing them
+provides more possible recovery paths and independent loop constraints, at higher
+matching cost. A tree without redundant links offers little opportunity for
+global drift correction. The default thresholds are experimental starting
+settings, not validated acceptance criteria for CoastSnap sites.
+
+### Graph outputs and quality checks
+
+```text
+results/graph-001/
+  anchor.png                     upright original anchor for the comparison viewer
+  target_mask.png
+  manifest.json                  resolved settings, input hashes, environment
+  results.csv / results.jsonl    one result per method/source, including failures
+  summary.json                   counts, all-source acceptance rates, timings
+  plots/graph_comparison.png     outcomes, consistency residuals, neighbour counts
+  lightglue/                     same layout under flexglue/
+    graph.json                   node transforms, components, all round edge records
+    rounds.json                  connectivity and optimizer outcome per round
+    pairs.jsonl                  each attempted edge, QC status and rejection reason
+    edges/*.npz                  retained pairwise points and measured homographies
+    <image-id>/
+      result.json
+      matches.npz                incident graph constraints in original/anchor pixels
+      aligned.png                accepted output at anchor dimensions
+      valid_pixels.png
+      propagated_mask.png        anchor mask pulled into the original source
+      matches.png / overlay.png  when diagnostics are enabled
+```
+
+Accepted images keep the existing `<method>/<image-id>/aligned.png` layout, so
+your collection commands and the `view` / `compare` tools also work with graph
+outputs. Use `anchor.png` as the `compare --target`. Rejected final candidates
+use `rejected_candidate.png`; disconnected images have no aligned image. Every
+source remains in the results, including read errors and model setup failures.
+The anchor itself is not included in the acceptance-rate denominator. As with
+`run`, use a fresh output directory. Pair and round reports are checkpointed;
+automatic resume is not implemented.
+
+Results include `graph_status`, `neighbors`, `direct_anchor_edge`,
+`initialization_parent`, `source_to_target`, `graph_error_median_px`,
+`graph_error_rmse_px`, `graph_error_p95_px`, mask overlap/feature coverage and
+`ncc_after`. Graph errors compare an image's mapped incident correspondences
+with their neighbours' mapped points in **original anchor pixels**. Pair records
+also give `global_transfer_median_px`: the symmetric endpoint-frame transfer
+error normalized to the anchor diagonal. `measured_cycle_error_px` compares
+measured triangle paths, also in anchor-equivalent pixels. These quantities have
+different definitions from single-target `run` residuals. Graph matrices are
+stored with their bottom-right element normalized to one.
+
+`graph.json` contains all rounds for audit; select edges with
+`used_in_final_graph: true` for the graph used in the final exports. Its
+`components` describe retained final-round links. A final component's nodes may
+still lack a geometrically valid anchor path or fail output quality gates.
+`matching_seconds` sums synchronized calls to `match`; it excludes target
+preparation, warmup and optimization. `wall_seconds` includes model setup,
+matching, optimization and per-image export, excluding aggregate reports/plots.
+Use identical settings and image sets, and repeat trials for speed comparisons.
+
+Low graph residuals and consistent loops measure agreement with the fitted
+matches; they do not independently establish geometric accuracy. A coherent set
+of wrong matches can satisfy the graph. Compare both methods' acceptance and
+error rates over **all sources**, inspect the same images in the viewer, and
+consider overlap and spatial coverage alongside residuals. Mask propagation
+assumes the provisional homographies are meaningful; inspect propagated masks
+when a site is difficult. Changing scene depth, camera translation and lens
+distortion can still make one homography per photograph inadequate.
 
 ## Accuracy matching preset
 
@@ -412,6 +570,20 @@ python scripts/smoke_matchers.py --device cuda --output results/neural-smoke
 This creates a textured synthetic image and translated source, runs both neural
 backends and evaluates each recovered transform on a separate regular grid.
 It is an integration check, not a CoastSnap performance benchmark.
+
+To exercise both matchers through graph construction, two refinement rounds,
+mask propagation and final original-image warping on known translation and
+projective transforms:
+
+```bash
+python scripts/smoke_matchers.py --workflow graph --device cuda --output results/neural-graph-smoke
+```
+
+`grid_evaluation.json` evaluates recovered transforms at an independent regular
+grid. CPU runs can use `--device cpu --max-image-size 384 --max-keypoints 512
+--flex-descriptor-size 384 --no-flex-refine`. Automated graph tests additionally
+cover failed direct-anchor matches recovered through neighbours, wrong measured
+cycles, disconnected/corrupt files, resizing coordinates and optimizer fallback.
 
 To exercise full-depth matching, balanced target selection and RoMa refinement:
 

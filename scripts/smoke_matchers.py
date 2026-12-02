@@ -8,7 +8,7 @@ import cv2
 import numpy as np
 from PIL import Image
 
-from coastsnap_align.config import RunConfig
+from coastsnap_align.config import GraphConfig, RunConfig
 from coastsnap_align.geometry import project
 from coastsnap_align.pipeline import run
 
@@ -16,10 +16,14 @@ from coastsnap_align.pipeline import run
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--device", default="cuda")
+    parser.add_argument("--workflow", choices=("single-target", "graph"), default="single-target")
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--accuracy-mode", choices=("standard", "accurate"), default="standard")
     parser.add_argument("--flex-descriptor-size", type=int)
     parser.add_argument("--flex-refine-size", type=int)
+    parser.add_argument("--flex-refine", action=argparse.BooleanOptionalAction, default=None)
+    parser.add_argument("--max-image-size", type=int, default=640)
+    parser.add_argument("--max-keypoints", type=int, default=1024)
     args = parser.parse_args()
     root = args.output.resolve()
     if root.exists():
@@ -40,22 +44,35 @@ def main():
     source = cv2.warpAffine(target, np.float32([[1, 0, 17], [0, 1, 11]]), (640, 480))
     Image.fromarray(target).save(inputs / "target.png")
     Image.fromarray(source).save(sources / "source.png")
+    truth = {"source.png": np.array([[1, 0, -17], [0, 1, -11], [0, 0, 1.0]])}
+    if args.workflow == "graph":
+        matrix = np.array([[1.005, 0.012, -25], [-0.008, 0.995, 16], [0.00002, -0.00003, 1]])
+        second = cv2.warpPerspective(target, np.linalg.inv(matrix), (640, 480))
+        Image.fromarray(second).save(sources / "source2.png")
+        truth["source2.png"] = matrix
     mask = np.zeros((480, 640), np.uint8)
     mask[25:-25, 25:-25] = 255
     Image.fromarray(mask).save(inputs / "mask.png")
-    config = RunConfig(
+    config_class = GraphConfig if args.workflow == "graph" else RunConfig
+    config = config_class(
         target=str(inputs / "target.png"),
         images=str(sources),
         mask=str(inputs / "mask.png"),
         output=str(root / "comparison"),
         device=args.device,
-        max_image_size=640,
-        max_keypoints=1024,
+        max_image_size=args.max_image_size,
+        max_keypoints=args.max_keypoints,
         accuracy_mode=args.accuracy_mode,
         flex_descriptor_size=args.flex_descriptor_size,
         flex_refine_size=args.flex_refine_size,
+        flex_refine=args.flex_refine,
     )
-    summary = run(config)
+    if args.workflow == "graph":
+        from coastsnap_align.graph_pipeline import run_graph
+
+        summary = run_graph(config)
+    else:
+        summary = run(config)
     rows = [
         json.loads(line)
         for line in (root / "comparison" / "results.jsonl").read_text().splitlines()
@@ -63,13 +80,16 @@ def main():
     evaluation = {}
     checks = np.array([[x, y] for y in range(60, 420, 60) for x in range(60, 580, 60)])
     for row in rows:
+        key = f"{row['method']}/{row['image']}" if args.workflow == "graph" else row["method"]
         if row["status"] != "accepted":
-            evaluation[row["method"]] = {"passed": False, "reason": row["reason"]}
+            evaluation[key] = {"passed": False, "reason": row["reason"]}
             continue
         errors = np.linalg.norm(
-            project(checks, np.array(row["source_to_target"])) - (checks - [17, 11]), axis=1
+            project(checks, np.array(row["source_to_target"]))
+            - project(checks, truth[row["image"]]),
+            axis=1,
         )
-        evaluation[row["method"]] = {
+        evaluation[key] = {
             "passed": bool(np.max(errors) < 3),
             "grid_median_error_px": float(np.median(errors)),
             "grid_max_error_px": float(np.max(errors)),

@@ -173,3 +173,35 @@ def resolve_config_paths(data, base: Path):
         k: str((base / v).resolve()) if k in {"target", "images", "mask", "output"} else v
         for k, v in data.items()
     }
+
+
+@dataclass
+class GraphConfig(RunConfig):
+    """Separate workflow settings; target is the fixed output/mask anchor."""
+
+    graph_neighbors: int = 2
+    graph_keyframes: int = 3
+    graph_rounds: int = 2
+    graph_max_points: int = 200
+    graph_max_nfev: int = 100
+    graph_cycle_threshold: float = 12.0
+    graph_loss_scale: float = 4.0
+    graph_mask_erosion: int = 2
+    graph_cache_images: int = 8
+
+    def validate(self):
+        super().validate()
+        if self.model != "homography":
+            raise ValueError("The graph workflow requires model=homography")
+        for name in ("graph_neighbors", "graph_keyframes", "graph_mask_erosion"):
+            if type(getattr(self, name)) is not int or getattr(self, name) < 0:
+                raise ValueError(f"{name} must be a nonnegative integer")
+        for name in ("graph_rounds", "graph_max_points", "graph_max_nfev", "graph_cache_images"):
+            if type(getattr(self, name)) is not int or getattr(self, name) < 1:
+                raise ValueError(f"{name} must be a positive integer")
+        if self.graph_max_points < 4:
+            raise ValueError("graph_max_points must be at least four")
+        for name in ("graph_cycle_threshold", "graph_loss_scale"):
+            value = getattr(self, name)
+            if type(value) not in (int, float) or not math.isfinite(value) or value <= 0:
+                raise ValueError(f"{name} must be finite and positive")

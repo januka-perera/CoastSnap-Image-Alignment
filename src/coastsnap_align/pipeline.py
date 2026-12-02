@@ -59,6 +59,7 @@ def environment():
         "opencv-python",
         "Pillow",
         "matplotlib",
+        "scipy",
         "torch",
         "torchvision",
         "lightglue",

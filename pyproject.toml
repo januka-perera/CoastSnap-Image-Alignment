@@ -8,7 +8,7 @@ version = "0.1.0"
 description = "Masked, extensible image registration and comparison for CoastSnap"
 readme = "README.md"
 requires-python = ">=3.10"
-dependencies = ["numpy>=1.24,<3", "opencv-python>=4.8,<5", "Pillow>=10", "matplotlib>=3.9"]
+dependencies = ["numpy>=1.24,<3", "opencv-python>=4.8,<5", "Pillow>=10", "matplotlib>=3.9", "scipy>=1.11,<2"]
 
 [project.optional-dependencies]
 matchers = [

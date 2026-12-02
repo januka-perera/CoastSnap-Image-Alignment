@@ -1,0 +1,12 @@
+{
+  "target": "../data/target.jpg",
+  "images": "../data/images",
+  "mask": "../data/target_mask.png",
+  "output": "../results/graph-001",
+  "methods": ["lightglue", "flexglue"],
+  "device": "cuda",
+  "accuracy_mode": "accurate",
+  "graph_neighbors": 2,
+  "graph_keyframes": 3,
+  "graph_rounds": 2
+}
