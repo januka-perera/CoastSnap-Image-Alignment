@@ -97,6 +97,9 @@ def test_both_methods_recover_via_neighbor_and_retain_every_failure(graph_datase
             assert row["direct_anchor_edge"] == (node == 1)
             np.testing.assert_allclose(row["source_to_target"], known_transform(node), atol=1e-5)
             folder = output / row["artifacts"]
+            assert (output / row["aligned_image"]).read_bytes() == (
+                folder / "aligned.png"
+            ).read_bytes()
             with Image.open(folder / "aligned.png") as aligned:
                 assert aligned.size == (200, 160)
             assert (folder / "valid_pixels.png").exists()
@@ -112,6 +115,7 @@ def test_both_methods_recover_via_neighbor_and_retain_every_failure(graph_datase
         assert len(graph["components"]) == 3  # Registered group + disconnected + corrupt.
         assert any(e["status"] == "rejected" for e in graph["edges"])
         assert all(e["correspondences"] for e in graph["edges"] if e["used_in_final_graph"])
+        assert len(list((output / f"aligned_{method}").glob("*.png"))) == 2
     assert (output / "plots" / "graph_comparison.png").exists()
     assert (output / "results.csv").exists()
     manifest = json.loads((output / "manifest.json").read_text())
@@ -127,6 +131,19 @@ def test_graph_setup_failure_counts_all_sources(graph_dataset):
     summary = run_graph(graph_dataset, unavailable)
     assert all(s["error"] == s["attempted"] == 4 for s in summary.values())
     assert all(s["acceptance_rate"] == 0 for s in summary.values())
+    for method in graph_dataset.methods:
+        assert list((Path(graph_dataset.output) / f"aligned_{method}").iterdir()) == []
+
+
+def test_graph_no_save_aligned_omits_collections(graph_dataset):
+    graph_dataset.methods = ("lightglue",)
+    graph_dataset.save_aligned = False
+    summary = run_graph(graph_dataset, GraphBackend)
+    assert summary["lightglue"]["accepted"] == 2
+    root = Path(graph_dataset.output)
+    assert not (root / "aligned_lightglue").exists()
+    rows = [json.loads(line) for line in (root / "results.jsonl").read_text().splitlines()]
+    assert all("aligned_image" not in row for row in rows)
 
 
 def test_graph_warmup_and_diagnostic_exports(graph_dataset):

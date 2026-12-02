@@ -30,7 +30,7 @@ from .graph_geometry import (
 )
 from .images import original_points, points_in_mask, read_mask, read_rgb, resize_for_matching
 from .metrics import ncc, spatial_coverage
-from .pipeline import _folder_name, discover, environment, fingerprint, write_json
+from .pipeline import _collect_aligned, _folder_name, discover, environment, fingerprint, write_json
 from .reporting import save_diagnostics
 
 LOG = logging.getLogger(__name__)
@@ -481,6 +481,8 @@ def run_graph(config, backend_factory=None):
             raise ValueError("Backend names must contain letters, digits, underscores or hyphens")
         method_dir = output / method
         (method_dir / "edges").mkdir(parents=True)
+        if config.save_aligned:
+            (output / f"aligned_{method}").mkdir()
         started = time.perf_counter()
         records, edges, rounds, transforms, parents = [], [], [], {0: np.eye(3)}, {}
         setup_error = None
@@ -543,6 +545,8 @@ def run_graph(config, backend_factory=None):
                 artifacts=folder.relative_to(output).as_posix(),
                 initialization_parent=parents.get(node),
             )
+            if config.save_aligned:
+                _collect_aligned(row, folder, output, method)
             write_json(folder / "result.json", row)
             rows.append(row)
             with (output / "results.jsonl").open("a", encoding="utf-8") as stream:

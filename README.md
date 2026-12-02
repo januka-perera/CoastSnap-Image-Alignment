@@ -273,6 +273,8 @@ results/graph-001/
   manifest.json                  resolved settings, input hashes, environment
   results.csv / results.jsonl    one result per method/source, including failures
   summary.json                   counts, all-source acceptance rates, timings
+  aligned_lightglue/*.png         accepted LightGlue images collected for viewing
+  aligned_flexglue/*.png          accepted FlexGlue images collected for viewing
   plots/graph_comparison.png     outcomes, consistency residuals, neighbour counts
   lightglue/                     same layout under flexglue/
     graph.json                   node transforms, components, all round edge records
@@ -288,10 +290,12 @@ results/graph-001/
       matches.png / overlay.png  when diagnostics are enabled
 ```
 
-Accepted images keep the existing `<method>/<image-id>/aligned.png` layout, so
-your collection commands and the `view` / `compare` tools also work with graph
-outputs. Use `anchor.png` as the `compare --target`. Rejected final candidates
-use `rejected_candidate.png`; disconnected images have no aligned image. Every
+Accepted images keep the existing `<method>/<image-id>/aligned.png` layout and
+are also copied automatically into `aligned_lightglue` and `aligned_flexglue`
+inside the run output. Both `run` and `graph` create these flat method folders
+by default. Open either directly with `view` or `compare`; no manual collection
+step is needed. Use `anchor.png` as the graph `compare --target`. Rejected final
+candidates use `rejected_candidate.png`; disconnected images have no aligned image. Every
 source remains in the results, including read errors and model setup failures.
 The anchor itself is not included in the acceptance-rate denominator. As with
 `run`, use a fresh output directory. Pair and round reports are checkpointed;
@@ -325,6 +329,52 @@ consider overlap and spatial coverage alongside residuals. Mask propagation
 assumes the provisional homographies are meaningful; inspect propagated masks
 when a site is difficult. Changing scene depth, camera translation and lens
 distortion can still make one homography per photograph inadequate.
+
+### Screening poor alignments
+
+Use several quality signals together, and choose thresholds from a visually
+reviewed sample from the site. A small fitting residual alone does not establish
+correct registration. The following signals are already saved:
+
+| Signal | Where to find it | What to flag |
+| --- | --- | --- |
+| Median and 95th-percentile graph residual | Graph `results.csv`: `graph_error_median_px`, `graph_error_p95_px` | High values; the tail can expose local errors hidden by the median |
+| Pairwise fit support | Graph `pairs.jsonl`: `inliers`, `inlier_ratio`; single-target `results.csv`: same names | Too few inliers or a low inlier ratio |
+| Spatial feature coverage | `inlier_mask_coverage_fraction` | A small supported part of the stable mask; the rest is extrapolated |
+| Valid stable-region overlap | `mask_overlap_fraction` | Too little of the intended mask is covered by source pixels |
+| Graph support | Graph `neighbors`, `direct_anchor_edge`, plus final links in `graph.json` | Few links or reliance on a fragile path; degree alone does not establish independent anchor paths |
+| Appearance agreement | `ncc_after` (and `ncc_change` in single-target mode) | Low agreement as a secondary warning; lighting, shadows and seasonal changes also affect it |
+
+Single-target median and tail errors are named `inlier_error_median_px` and
+`inlier_error_p95_px`. Graph residuals use the fitted graph constraints, not
+independent checkpoints. `optimization_points` can contain repeated observations
+of the same physical feature through several edges, so it is not an independent
+landmark count.
+
+Existing controls are `--min-inliers`, `--min-inlier-ratio`, `--min-coverage`,
+`--min-overlap`, `--max-median-error` for pairwise fits, and
+`--graph-cycle-threshold` for graph consistency. The graph threshold affects
+triangle filtering, global edge filtering and final median residual QC; changing
+it changes the solution, not just the exported selection. The p95 residual and
+NCC are reported but currently have no automatic rejection threshold.
+
+Review a representative selection of good, poor and borderline outputs with
+the target-toggle viewer, then examine their CSV values. Select cutoffs that
+separate those labels, and check the cutoffs on a separate reviewed subset.
+Treat uncertain cases as review/retry candidates rather than silently deleting
+originals. For retries, inspect the stable-land mask first; wider feature
+distribution, higher matching resolution/keypoint budgets, or more graph
+neighbours/keyframes may help. Raising the RANSAC tolerance admits larger fit
+errors and should not be interpreted as improved accuracy.
+
+Useful additional validation would measure median/p95 displacement on a fixed,
+spatially distributed set of automatically matched stable-land points excluded
+from all fitting and graph optimization. Local patch correlation or an
+independent feature matcher can generate candidates, with ambiguity and texture
+checks and explicit validation coverage. This is still an automated proxy;
+correlated mismatches can affect both registration and validation. Transform
+stability under resampling and LightGlue-versus-FlexGlue grid displacement are
+also useful flags, but agreement between methods is not proof of correctness.
 
 ## Accuracy matching preset
 
@@ -393,6 +443,8 @@ results/comparison-001/
   results.csv                    one row per attempted method/image combination
   results.jsonl                  same records, including transforms and backend metadata
   summary.json                   counts, acceptance rates and aggregate statistics
+  aligned_lightglue/*.png         accepted images, ready for view / compare
+  aligned_flexglue/*.png          accepted images, ready for view / compare
   target_mask.png
   target_mask_preview.png
   plots/
@@ -409,6 +461,14 @@ results/comparison-001/
 ```
 
 Quality-rejected fits use `rejected_candidate.png` instead of `aligned.png`.
+Only accepted images are copied into the collected method folders. The
+`aligned_image` column in CSV/JSON reports gives each collected file's relative
+path; filenames use the source stem and relative-path hash, preventing collisions
+between identically named inputs in different subdirectories. These are separate
+PNG copies and require additional disk space. `--no-save-aligned` disables both
+the per-image aligned outputs and the collected copies. The folder convention
+also applies to additional matcher plugins as `aligned_<method>`; method names
+must not collide with another selected method's collection folder.
 Pairs rejected before a fit retain available masked matches and their reason.
 Unexpected exceptions retain a traceback; backend setup failures generate an
 error row for every source image. JSONL and individual results are checkpointed
@@ -436,7 +496,7 @@ are converted to the same pixel-center convention used by LightGlue and OpenCV.
 | `ncc_common_pixels` | Support size for the NCC comparison; constant/insufficient support yields null NCC |
 | `match_seconds` | Synchronized source extraction and matching, including transfer to/from device; excludes setup and warmup |
 | `processing_seconds` | Per-image processing through quality evaluation, excluding diagnostic/output-image writing on completed fits |
-| `pair_wall_seconds` | Per-image wall time including artifacts; excludes aggregate CSV/plot updates |
+| `pair_wall_seconds` | Per-image wall time including per-image artifacts; excludes the collected copy and aggregate CSV/plot updates |
 
 Initialization, target preparation and warmup are recorded separately in the
 manifest. Both methods cache target keypoints/descriptors. FlexGlue's dense image

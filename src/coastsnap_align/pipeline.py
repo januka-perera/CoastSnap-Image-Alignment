@@ -8,6 +8,7 @@ import logging
 import platform
 import random
 import re
+import shutil
 import time
 import traceback
 from datetime import datetime, timezone
@@ -88,6 +89,15 @@ def environment():
 def _folder_name(relative):
     slug = re.sub(r"[^a-zA-Z0-9_-]", "_", relative.stem)[:60] or "image"
     return slug + "_" + hashlib.sha256(relative.as_posix().encode()).hexdigest()[:12]
+
+
+def _collect_aligned(row, folder, output, method):
+    """Copy accepted outputs into a flat, viewer-ready method folder."""
+    if row["status"] != "accepted":
+        return
+    destination = output / f"aligned_{method}" / (folder.name + ".png")
+    shutil.copy2(folder / "aligned.png", destination)
+    row["aligned_image"] = destination.relative_to(output).as_posix()
 
 
 def discover(config):
@@ -268,6 +278,8 @@ def run(config, backend_factory=None):
             )
         method_dir = output / method
         method_dir.mkdir()
+        if config.save_aligned:
+            (output / f"aligned_{method}").mkdir()
         backend = None
         method_meta = {}
         try:
@@ -317,6 +329,8 @@ def run(config, backend_factory=None):
                 method=method,
                 artifacts=folder.relative_to(output).as_posix(),
             )
+            if config.save_aligned:
+                _collect_aligned(row, folder, output, method)
             write_json(folder / "result.json", row)
             records.append(row)
             # Append a durable record without rewriting the entire experiment every pair.

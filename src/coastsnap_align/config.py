@@ -85,6 +85,12 @@ class RunConfig:
             raise ValueError("At least one backend name is required")
         if len(set(self.methods)) != len(self.methods):
             raise ValueError("Method names must be unique")
+        if self.save_aligned and any(
+            f"aligned_{method}" in self.methods for method in self.methods
+        ):
+            raise ValueError(
+                "Method names must not collide with aligned_<method> collection folders"
+            )
         if self.model not in {"homography", "affine", "similarity"}:
             raise ValueError("model must be homography, affine or similarity")
         if (

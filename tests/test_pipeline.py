@@ -69,6 +69,9 @@ def test_full_batch_retains_failures_and_writes_plots(dataset):
     records = [json.loads(line) for line in (output / "results.jsonl").read_text().splitlines()]
     row = next(r for r in records if r["status"] == "accepted")
     folder = output / row["artifacts"]
+    assert (output / row["aligned_image"]).read_bytes() == (folder / "aligned.png").read_bytes()
+    assert len(list((output / "aligned_synthetic").glob("*.png"))) == 1
+    assert list((output / "aligned_empty").iterdir()) == []
     assert row["matches"] == 35  # Masked and invalid predictions were removed.
     with np.load(folder / "matches.npz") as data:
         np.testing.assert_allclose(data["target"] - data["source"], np.tile([5, 3], (35, 1)))
@@ -104,6 +107,7 @@ def test_recursive_names_do_not_collide(dataset):
     summary = run(dataset, backend_factory=SyntheticBackend)
     assert summary["synthetic"]["accepted"] == 2
     assert len(list((Path(dataset.output) / "synthetic").glob("*/aligned.png"))) == 2
+    assert len(list((Path(dataset.output) / "aligned_synthetic").glob("*.png"))) == 2
 
 
 def test_quality_rejection_retains_candidate_but_never_labels_it_aligned(dataset):
@@ -113,6 +117,23 @@ def test_quality_rejection_retains_candidate_but_never_labels_it_aligned(dataset
     assert summary["synthetic"]["rejected"] == 1
     assert not list(Path(dataset.output).glob("**/aligned.png"))
     assert list(Path(dataset.output).glob("**/rejected_candidate.png"))
+    assert list((Path(dataset.output) / "aligned_synthetic").iterdir()) == []
+
+
+def test_no_save_aligned_omits_collections(dataset):
+    dataset.methods = ("synthetic",)
+    dataset.save_aligned = dataset.save_diagnostics = False
+    summary = run(dataset, backend_factory=SyntheticBackend)
+    assert summary["synthetic"]["accepted"] == 1
+    assert not (Path(dataset.output) / "aligned_synthetic").exists()
+    row = json.loads((Path(dataset.output) / "results.jsonl").read_text())
+    assert "aligned_image" not in row
+
+
+def test_collection_folder_cannot_collide_with_plugin_name(dataset):
+    dataset.methods = ("synthetic", "aligned_synthetic")
+    with pytest.raises(ValueError, match="collide"):
+        run(dataset, backend_factory=SyntheticBackend)
 
 
 def test_config_paths_are_relative_to_config_and_cli_overrides(tmp_path):
