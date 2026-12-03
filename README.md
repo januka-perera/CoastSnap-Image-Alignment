@@ -355,8 +355,9 @@ Existing controls are `--min-inliers`, `--min-inlier-ratio`, `--min-coverage`,
 `--min-overlap`, `--max-median-error` for pairwise fits, and
 `--graph-cycle-threshold` for graph consistency. The graph threshold affects
 triangle filtering, global edge filtering and final median residual QC; changing
-it changes the solution, not just the exported selection. The p95 residual and
-NCC are reported but currently have no automatic rejection threshold.
+it changes the solution, not just the exported selection. The fitted graph p95
+residual and NCC remain diagnostics. The independent validation below has its
+own median/p95 review thresholds.
 
 Review a representative selection of good, poor and borderline outputs with
 the target-toggle viewer, then examine their CSV values. Select cutoffs that
@@ -367,14 +368,103 @@ distribution, higher matching resolution/keypoint budgets, or more graph
 neighbours/keyframes may help. Raising the RANSAC tolerance admits larger fit
 errors and should not be interpreted as improved accuracy.
 
-Useful additional validation would measure median/p95 displacement on a fixed,
-spatially distributed set of automatically matched stable-land points excluded
-from all fitting and graph optimization. Local patch correlation or an
-independent feature matcher can generate candidates, with ambiguity and texture
-checks and explicit validation coverage. This is still an automated proxy;
-correlated mismatches can affect both registration and validation. Transform
-stability under resampling and LightGlue-versus-FlexGlue grid displacement are
-also useful flags, but agreement between methods is not proof of correctness.
+Independent reserved-match validation is now enabled by default for both
+workflows, as described below. Transform stability under resampling and
+LightGlue-versus-FlexGlue grid displacement are additional possible flags, but
+agreement between methods is not proof of correctness.
+
+## Independent validation and review thresholds
+
+Both `run` and `graph` reserve a separate set of SIFT observations before either
+registration method runs. No additional model download or GPU is required for
+this CPU validation stage. The same source-to-anchor validation matches are
+shared between LightGlue and FlexGlue for a given run.
+
+The validator detects SIFT features inside the original stable-land anchor
+mask, reserves up to 200 unique anchor locations with spatial balancing, and
+matches each original source to the anchor using SIFT descriptors. Matches must
+pass a 0.7 nearest/second-nearest distance-ratio test in both directions and be
+mutual nearest neighbours. The full detected descriptor pools are used for
+ambiguity testing before matches are restricted to the reserved anchors. Matching does
+not use the registration transform, a search window around its predictions,
+RANSAC, or a residual threshold to retain favourable validation matches.
+
+The reserved anchor locations and every source's matched validation observations
+are excluded, with a 12-original-pixel neighbourhood, from the geometric fitting
+correspondences. Target feature masks also exclude those neighbourhoods before
+matching. In graph mode this applies to both endpoints of every edge, in every
+round, including intermediate images on indirect anchor paths. Only training
+matches enter RANSAC and global refinement. Feature descriptors still see image
+context; the observations are held out from fitting, not statistically
+independent or manually verified ground truth. Reserving them changes which
+features are available for registration.
+
+After fitting, the source validation points are mapped to the anchor using the
+final transform. Their Euclidean errors are measured against the independently
+matched anchor points, in **original oriented anchor pixels**. All descriptor-
+accepted validation matches enter the statistics, including large residuals.
+Wrong SIFT matches can therefore cause review flags; these are deliberately
+review signals, not proof that an output is wrong.
+
+The default review limits are median **3 px** and p95 **8 px**. These are
+experimental starting values; calibrate them against visually reviewed images
+from your site. Override them in JSON or on the command line:
+
+```powershell
+python -m coastsnap_align graph --config examples/run-graph.json --validation-max-median-error 4 --validation-max-p95-error 10 --output results/graph-validation-001
+```
+
+The corresponding JSON fields are `validation_max_median_error` and
+`validation_max_p95_error`. Further settings, available in both CLI and JSON:
+
+| CLI option | Default | Meaning |
+| --- | --- | --- |
+| `--validation` / `--no-validation` | Enabled | Reserve observations and perform the independent QC pass |
+| `--validation-max-image-size` | 1600 | SIFT working-image long side; points/errors are converted to original pixels |
+| `--validation-max-keypoints` | 6000 | SIFT detection budget per image |
+| `--validation-max-points` | 200 | Maximum unique reserved anchor locations |
+| `--validation-exclusion-radius` | 12 | Neighbourhood excluded around held-out observations, in each image's original pixels |
+| `--validation-ratio` | 0.7 | Descriptor ambiguity ratio; strictly between zero and one |
+| `--validation-min-matches` | 12 | Minimum validation support for a pass |
+| `--validation-min-coverage` | 0.1 | Minimum validation convex-hull coverage of the stable anchor mask |
+
+`validation_status` is `passed` only when both error limits and both support
+requirements are satisfied. It is `review` when error limits fail, `insufficient`
+when too few or poorly distributed validation matches are available, and `error`
+when validation preparation fails. All three non-pass outcomes set
+`review_required: true` and explain why in `review_reason`. A fit that fails before
+a transform is available has `not_run`; disabled validation has `disabled`.
+Missing support is never interpreted as a successful check. Images without a
+direct SIFT validation match to the anchor need review even if the graph can
+register them through neighbours.
+
+Review flags do not refit transforms, change fitting `status`, automatically
+rerun registration, or delete images. The normal `aligned_<method>` folder still
+contains every image accepted by fitting QC. Flagged accepted outputs are also
+copied to `review_<method>` for inspection with the existing viewers. These
+copies require additional disk space and are omitted by `--no-save-aligned`.
+
+Additional outputs are:
+
+- `review.csv`: only flagged results, with reasons and output-image paths.
+- `results.csv` / `results.jsonl`: `validation_status`, `review_required`,
+  `review_reason`, `validation_matches`, `validation_coverage_fraction`,
+  `validation_error_median_px`, and `validation_error_p95_px` on each result.
+- `<method>/<image-id>/validation_matches.npz`: reserved source/anchor points
+  and their complete `error_px` array for fitted images.
+- `validation_target.npz` and `registration_mask.png`: reserved anchor locations
+  and the stable-land training mask with those neighbourhoods excluded.
+- `plots/validation.png`: validation outcomes and median/p95 errors with limits.
+- `summary.json`: review, passed, insufficient-support and validation-error counts.
+- `manifest.json`: resolved settings and shared validation preparation time.
+
+SIFT preparation is performed once before either method starts, logged per
+source image, and excluded from matcher timing. Final assessment and review
+copies add output overhead. Use `--no-validation` to retain the previous feature
+eligibility without reserved observations. Retrospective validation of old fits
+would not guarantee a holdout: rerun into a fresh output directory to use this
+workflow. The metrics remain automated QC proxies; repeated textures, shared
+matching errors and scene changes can still mislead them.
 
 ## Accuracy matching preset
 

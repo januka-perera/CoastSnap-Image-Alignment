@@ -30,8 +30,17 @@ from .graph_geometry import (
 )
 from .images import original_points, points_in_mask, read_mask, read_rgb, resize_for_matching
 from .metrics import ncc, spatial_coverage
-from .pipeline import _collect_aligned, _folder_name, discover, environment, fingerprint, write_json
-from .reporting import save_diagnostics
+from .pipeline import (
+    _collect_aligned,
+    _folder_name,
+    discover,
+    environment,
+    fingerprint,
+    write_json,
+    write_review_report,
+)
+from .reporting import save_diagnostics, validation_plots
+from .validation import prepare_validation, validation_defaults, validation_summary
 
 LOG = logging.getLogger(__name__)
 
@@ -105,9 +114,22 @@ def propagated_mask(anchor_mask, to_anchor, scale, working_shape, erosion=0):
     return mask
 
 
-def _pair(backend, source, target, store, transforms, target_mask, anchor_mask, config, record):
+def _pair(
+    backend,
+    source,
+    target,
+    store,
+    transforms,
+    target_mask,
+    anchor_mask,
+    config,
+    record,
+    validator=None,
+):
     source_image, source_scale = store.get(source)
     target_image, target_scale = store.get(target)
+    if validator is not None:
+        validator.observations(store.paths[source], lambda: read_rgb(store.paths[source]))
     backend.synchronize()
     begin = time.perf_counter()
     matches = backend.match(source_image)
@@ -131,6 +153,9 @@ def _pair(backend, source, target, store, transforms, target_mask, anchor_mask, 
     )
     if source in transforms:
         keep &= points_in_mask(project(src, transforms[source]), anchor_mask)
+    if validator is not None:
+        keep &= validator.eligible(store.paths[source], src)
+        keep &= validator.eligible(store.paths[target], dst, anchor=target == 0)
     src, dst, scores = src[keep], dst[keep], matches.scores[keep]
     record.update(raw_matches=len(keep), matches=len(src))
     matrix, inliers = estimate(src, dst, config)
@@ -198,7 +223,7 @@ def _pair(backend, source, target, store, transforms, target_mask, anchor_mask, 
 
 
 def build_masked_graph(
-    backend, store, anchor_mask, config, pairs, initial, method_dir, phase, records
+    backend, store, anchor_mask, config, pairs, initial, method_dir, phase, records, validator=None
 ):
     transforms = {i: matrix.copy() for i, matrix in initial.items()}
     frontier = deque(sorted(transforms))
@@ -214,6 +239,14 @@ def build_masked_graph(
             mask = propagated_mask(
                 anchor_mask, transforms[target], scale, image.shape[:2], config.graph_mask_erosion
             )
+            if validator is not None:
+                mask = validator.training_mask(
+                    store.paths[target],
+                    mask,
+                    scale,
+                    lambda: read_rgb(store.paths[target]),
+                    anchor=target == 0,
+                )
             if not mask.any():
                 raise RegistrationRejected("Propagated stable mask is empty")
             backend.prepare_target(image, mask)
@@ -238,7 +271,16 @@ def build_masked_graph(
                 if preparation_error:
                     raise RegistrationRejected(preparation_error)
                 edge, candidate = _pair(
-                    backend, source, target, store, transforms, mask, anchor_mask, config, record
+                    backend,
+                    source,
+                    target,
+                    store,
+                    transforms,
+                    mask,
+                    anchor_mask,
+                    config,
+                    record,
+                    validator,
                 )
                 artifact = f"edges/r{phase:02d}_{source:06d}_{target:06d}.npz"
                 np.savez_compressed(
@@ -304,11 +346,14 @@ def _solve(edges, store, config):
     return transforms, parents, info
 
 
-def _export(node, path, folder, anchor, anchor_mask, transforms, edges, store, config):
+def _export(
+    node, path, folder, anchor, anchor_mask, transforms, edges, store, config, validator=None
+):
     row = {
         "status": "rejected",
         "graph_status": "unregistered",
         "reason": "No trusted masked path to the anchor",
+        **validation_defaults(config.validation),
     }
     if node in store.errors:
         return {
@@ -365,6 +410,8 @@ def _export(node, path, folder, anchor, anchor_mask, transforms, edges, store, c
             ncc_after=ncc(aligned, anchor, valid & anchor_mask),
             source_to_target=transforms[node].tolist(),
         )
+        if validator is not None:
+            row.update(validator.assess(path, source, transforms[node], folder))
         np.savez_compressed(
             folder / "matches.npz",
             source=src,
@@ -409,6 +456,7 @@ def _write_results(rows, output):
         writer = csv.DictWriter(stream, fieldnames=columns, extrasaction="ignore")
         writer.writeheader()
         writer.writerows(rows)
+    write_review_report(rows, output)
 
 
 def graph_plots(rows, output, methods):
@@ -441,6 +489,7 @@ def graph_plots(rows, output, methods):
 
 def run_graph(config, backend_factory=None):
     config.validate()
+    started_utc = datetime.now(timezone.utc).isoformat()
     if backend_factory is None:
         unknown = set(config.methods) - set(backend_names())
         if unknown:
@@ -449,17 +498,24 @@ def run_graph(config, backend_factory=None):
     target_path, mask_path, root, output, files = discover(config)
     anchor = read_rgb(target_path)
     mask = read_mask(mask_path, anchor.shape[:2])
+    validator, registration_mask, validation_meta = prepare_validation(anchor, mask, config, files)
+    if not registration_mask.any():
+        raise ValueError(
+            "Registration mask empty after reserving validation points; reduce exclusion radius/point count"
+        )
     paths = [target_path, *files]
     store = ImageStore(paths, config)
     pairs = candidate_pairs(len(paths), config.graph_neighbors, config.graph_keyframes)
     output.mkdir(parents=True, exist_ok=True)
     Image.fromarray(anchor).save(output / "anchor.png")
     Image.fromarray(mask.astype(np.uint8) * 255).save(output / "target_mask.png")
+    if validator is not None:
+        validator.save_reference(output, registration_mask)
     random.seed(config.seed)
     np.random.seed(config.seed)
     manifest = {
         "workflow": "masked_homography_graph",
-        "started_utc": datetime.now(timezone.utc).isoformat(),
+        "started_utc": started_utc,
         "config": config.to_dict(),
         "environment": environment(),
         "anchor": fingerprint(target_path),
@@ -467,6 +523,7 @@ def run_graph(config, backend_factory=None):
         "images": [],
         "candidate_pairs": len(pairs),
         "methods": {},
+        "validation": validation_meta,
         "evaluation": "Graph fit consistency and appearance proxies; not independent accuracy",
     }
     for path in files:
@@ -493,7 +550,7 @@ def run_graph(config, backend_factory=None):
             if config.warmup:
                 image, scale = store.get(0)
                 stable = propagated_mask(
-                    mask, np.eye(3), scale, image.shape[:2], config.graph_mask_erosion
+                    registration_mask, np.eye(3), scale, image.shape[:2], config.graph_mask_erosion
                 )
                 backend.prepare_target(image, stable)
                 for i in range(1, len(paths)):
@@ -510,7 +567,16 @@ def run_graph(config, backend_factory=None):
             for phase in range(1, config.graph_rounds + 1):
                 LOG.info("%s: masked graph round %s/%s", method, phase, config.graph_rounds)
                 edges = build_masked_graph(
-                    backend, store, mask, config, pairs, transforms, method_dir, phase, records
+                    backend,
+                    store,
+                    registration_mask,
+                    config,
+                    pairs,
+                    transforms,
+                    method_dir,
+                    phase,
+                    records,
+                    validator,
                 )
                 transforms, parents, refinement = _solve(edges, store, config)
                 rounds.append(
@@ -535,9 +601,16 @@ def run_graph(config, backend_factory=None):
             folder = method_dir / _folder_name(path.relative_to(root))
             folder.mkdir()
             if setup_error:
-                row = {"status": "error", "graph_status": "workflow_error", "reason": setup_error}
+                row = {
+                    "status": "error",
+                    "graph_status": "workflow_error",
+                    "reason": setup_error,
+                    **validation_defaults(config.validation),
+                }
             else:
-                row = _export(node, path, folder, anchor, mask, transforms, edges, store, config)
+                row = _export(
+                    node, path, folder, anchor, mask, transforms, edges, store, config, validator
+                )
             row.update(
                 image=path.relative_to(root).as_posix(),
                 node_id=node,
@@ -548,6 +621,14 @@ def run_graph(config, backend_factory=None):
             if config.save_aligned:
                 _collect_aligned(row, folder, output, method)
             write_json(folder / "result.json", row)
+            LOG.info(
+                "%s | %s | %s | validation=%s %s",
+                method,
+                row["image"],
+                row["status"],
+                row["validation_status"],
+                row["review_reason"],
+            )
             rows.append(row)
             with (output / "results.jsonl").open("a", encoding="utf-8") as stream:
                 stream.write(json.dumps(row, allow_nan=False) + "\n")
@@ -558,6 +639,7 @@ def run_graph(config, backend_factory=None):
         }
         summary[method] = {
             "attempted": len(files),
+            **validation_summary(own),
             **counts,
             "acceptance_rate": counts["accepted"] / len(files),
             "unregistered": sum(r["graph_status"] == "unregistered" for r in own),
@@ -600,6 +682,8 @@ def run_graph(config, backend_factory=None):
         _write_results(rows, output)
         write_json(output / "summary.json", summary)
     graph_plots(rows, output / "plots", config.methods)
+    if config.validation:
+        validation_plots(rows, output / "plots", config.methods, config)
     manifest["completed_utc"] = datetime.now(timezone.utc).isoformat()
     write_json(output / "manifest.json", manifest)
     return summary

@@ -40,6 +40,16 @@ class RunConfig:
     target_keypoint_multiplier: int | None = None
     target_grid_size: int | None = None
     match_threshold: float = 0.1
+    validation: bool = True
+    validation_max_image_size: int = 1600
+    validation_max_keypoints: int = 6000
+    validation_max_points: int = 200
+    validation_exclusion_radius: float = 12.0
+    validation_ratio: float = 0.7
+    validation_min_matches: int = 12
+    validation_min_coverage: float = 0.1
+    validation_max_median_error: float = 3.0
+    validation_max_p95_error: float = 8.0
     backend_options: dict[str, dict] = field(default_factory=dict)
 
     def __post_init__(self):
@@ -86,10 +96,12 @@ class RunConfig:
         if len(set(self.methods)) != len(self.methods):
             raise ValueError("Method names must be unique")
         if self.save_aligned and any(
-            f"aligned_{method}" in self.methods for method in self.methods
+            f"{prefix}_{method}" in self.methods
+            for method in self.methods
+            for prefix in ("aligned", "review")
         ):
             raise ValueError(
-                "Method names must not collide with aligned_<method> collection folders"
+                "Method names must not collide with aligned_<method> or review_<method> collection folders"
             )
         if self.model not in {"homography", "affine", "similarity"}:
             raise ValueError("model must be homography, affine or similarity")
@@ -108,12 +120,25 @@ class RunConfig:
             "flex_descriptor_size",
             "flex_refine_size",
             "target_keypoint_multiplier",
+            "validation_max_image_size",
+            "validation_max_keypoints",
+            "validation_max_points",
+            "validation_min_matches",
         ):
             value = getattr(self, name)
             if type(value) is not int or value < 1:
                 raise ValueError(f"{name} must be a positive integer")
         if self.min_matches < 4 or self.min_inliers < 4:
             raise ValueError("min_matches and min_inliers must be at least 4")
+        if (
+            not 4
+            <= self.validation_min_matches
+            <= self.validation_max_points
+            <= self.validation_max_keypoints
+        ):
+            raise ValueError(
+                "Require 4 <= validation_min_matches <= validation_max_points <= validation_max_keypoints"
+            )
         if self.flex_descriptor_size % 8:
             raise ValueError("flex_descriptor_size must be divisible by 8")
         if self.flex_refine_size % 8:
@@ -132,6 +157,20 @@ class RunConfig:
             value = getattr(self, name)
             if not isinstance(value, (float, int)) or not math.isfinite(value) or value <= 0:
                 raise ValueError(f"{name} must be finite and positive")
+        for name in (
+            "validation_exclusion_radius",
+            "validation_max_median_error",
+            "validation_max_p95_error",
+        ):
+            value = getattr(self, name)
+            if type(value) not in (int, float) or not math.isfinite(value) or value <= 0:
+                raise ValueError(f"{name} must be finite and positive")
+        if self.validation_max_p95_error < self.validation_max_median_error:
+            raise ValueError("validation_max_p95_error must be >= validation_max_median_error")
+        for name in ("validation_ratio", "validation_min_coverage"):
+            value = getattr(self, name)
+            if type(value) not in (int, float) or not math.isfinite(value) or not 0 < value < 1:
+                raise ValueError(f"{name} must be strictly between zero and one")
         for name in (
             "min_inlier_ratio",
             "min_overlap",
@@ -157,6 +196,7 @@ class RunConfig:
             "save_diagnostics",
             "flex_sparse",
             "flex_refine",
+            "validation",
         ):
             if type(getattr(self, name)) is not bool:
                 raise ValueError(f"{name} must be true or false")

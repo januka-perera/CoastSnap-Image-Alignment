@@ -53,6 +53,7 @@ def dataset(tmp_path):
         output=str(tmp_path / "results"),
         methods=("synthetic", "empty"),
         device="cpu",
+        validation=False,
     )
 
 

@@ -6,6 +6,9 @@
   "methods": ["lightglue", "flexglue"],
   "device": "cuda",
   "accuracy_mode": "accurate",
+  "validation": true,
+  "validation_max_median_error": 3.0,
+  "validation_max_p95_error": 8.0,
   "graph_neighbors": 2,
   "graph_keyframes": 3,
   "graph_rounds": 2

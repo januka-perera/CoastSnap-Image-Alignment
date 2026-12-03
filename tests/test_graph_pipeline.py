@@ -70,6 +70,7 @@ def graph_dataset(tmp_path):
         output=str(tmp_path / "output"),
         methods=("lightglue", "flexglue"),
         device="cpu",
+        validation=False,
         max_image_size=200,
         warmup=False,
         save_diagnostics=False,

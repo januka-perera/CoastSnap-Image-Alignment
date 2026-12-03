@@ -24,6 +24,7 @@ def main():
     parser.add_argument("--flex-refine", action=argparse.BooleanOptionalAction, default=None)
     parser.add_argument("--max-image-size", type=int, default=640)
     parser.add_argument("--max-keypoints", type=int, default=1024)
+    parser.add_argument("--validation", action=argparse.BooleanOptionalAction, default=True)
     args = parser.parse_args()
     root = args.output.resolve()
     if root.exists():
@@ -66,6 +67,7 @@ def main():
         flex_descriptor_size=args.flex_descriptor_size,
         flex_refine_size=args.flex_refine_size,
         flex_refine=args.flex_refine,
+        validation=args.validation,
     )
     if args.workflow == "graph":
         from coastsnap_align.graph_pipeline import run_graph
@@ -90,9 +92,13 @@ def main():
             axis=1,
         )
         evaluation[key] = {
-            "passed": bool(np.max(errors) < 3),
+            "passed": bool(np.max(errors) < 3 and not row.get("review_required", False)),
             "grid_median_error_px": float(np.median(errors)),
             "grid_max_error_px": float(np.max(errors)),
+            "validation_status": row["validation_status"],
+            "validation_matches": row["validation_matches"],
+            "validation_error_median_px": row["validation_error_median_px"],
+            "validation_error_p95_px": row["validation_error_p95_px"],
         }
     (root / "grid_evaluation.json").write_text(json.dumps(evaluation, indent=2), encoding="utf-8")
     print(json.dumps({"summary": summary, "known_transform_check": evaluation}, indent=2))

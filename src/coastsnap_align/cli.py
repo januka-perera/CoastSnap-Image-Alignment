@@ -37,6 +37,10 @@ def parser():
         "flex_refine_size",
         "target_keypoint_multiplier",
         "target_grid_size",
+        "validation_max_image_size",
+        "validation_max_keypoints",
+        "validation_max_points",
+        "validation_min_matches",
     ):
         run.add_argument("--" + name.replace("_", "-"), type=int)
     for name in (
@@ -49,6 +53,11 @@ def parser():
         "match_threshold",
         "lightglue_depth_confidence",
         "lightglue_width_confidence",
+        "validation_exclusion_radius",
+        "validation_ratio",
+        "validation_min_coverage",
+        "validation_max_median_error",
+        "validation_max_p95_error",
     ):
         run.add_argument("--" + name.replace("_", "-"), type=float)
     for name in (
@@ -58,6 +67,7 @@ def parser():
         "save_diagnostics",
         "flex_sparse",
         "flex_refine",
+        "validation",
     ):
         run.add_argument(
             "--" + name.replace("_", "-"), action=argparse.BooleanOptionalAction, default=None

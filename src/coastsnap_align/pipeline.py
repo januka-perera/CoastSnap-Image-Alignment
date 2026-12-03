@@ -30,7 +30,8 @@ from .images import (
     resize_for_matching,
 )
 from .metrics import calculate, rejection_reasons
-from .reporting import comparison_plots, save_diagnostics, summarize
+from .reporting import comparison_plots, save_diagnostics, summarize, validation_plots
+from .validation import prepare_validation, validation_defaults
 
 LOG = logging.getLogger(__name__)
 
@@ -98,6 +99,12 @@ def _collect_aligned(row, folder, output, method):
     destination = output / f"aligned_{method}" / (folder.name + ".png")
     shutil.copy2(folder / "aligned.png", destination)
     row["aligned_image"] = destination.relative_to(output).as_posix()
+    if row.get("review_required"):
+        review_dir = output / f"review_{method}"
+        review_dir.mkdir(exist_ok=True)
+        review_image = review_dir / destination.name
+        shutil.copy2(destination, review_image)
+        row["review_image"] = review_image.relative_to(output).as_posix()
 
 
 def discover(config):
@@ -139,11 +146,18 @@ def discover(config):
     return target, mask, root, output, files
 
 
-def _process(backend, path, target, target_scale, mask, config, folder):
-    row = {"status": "error", "reason": "", "match_seconds": None}
+def _process(backend, path, target, target_scale, mask, config, folder, validator=None):
+    row = {
+        "status": "error",
+        "reason": "",
+        "match_seconds": None,
+        **validation_defaults(config.validation),
+    }
     start = time.perf_counter()
     try:
         source = read_rgb(path)
+        if validator is not None:
+            validator.observations(path, source)
         small, scale = resize_for_matching(source, config.max_image_size)
         backend.synchronize()
         match_start = time.perf_counter()
@@ -159,6 +173,9 @@ def _process(backend, path, target, target_scale, mask, config, folder):
         keep &= np.isfinite(src).all(axis=1)
         keep &= (src[:, 0] >= 0) & (src[:, 0] <= sw - 1)
         keep &= (src[:, 1] >= 0) & (src[:, 1] <= sh - 1)
+        if validator is not None:
+            keep &= validator.eligible(path, src)
+            keep &= validator.eligible(None, dst, anchor=True)
         src, dst, scores = src[keep], dst[keep], matches.scores[keep]
         row.update(
             source_width=sw,
@@ -182,6 +199,8 @@ def _process(backend, path, target, target_scale, mask, config, folder):
         row["status"] = "rejected" if reasons else "accepted"
         row["reason"] = "; ".join(reasons)
         row["source_to_target"] = matrix.tolist()
+        if validator is not None:
+            row.update(validator.assess(path, source, matrix, folder))
         np.savez_compressed(
             folder / "matches.npz",
             source=src,
@@ -224,13 +243,37 @@ def _write_tables(records, output, methods):
         writer.writeheader()
         writer.writerows(records)
     summary = summarize(records, methods)
+    write_review_report(records, output)
     write_json(output / "summary.json", summary)
     return summary
+
+
+def write_review_report(records, output):
+    columns = [
+        "method",
+        "image",
+        "status",
+        "validation_status",
+        "validation_matches",
+        "validation_coverage_fraction",
+        "validation_error_median_px",
+        "validation_error_p95_px",
+        "review_required",
+        "review_reason",
+        "aligned_image",
+        "review_image",
+        "artifacts",
+    ]
+    with (output / "review.csv").open("w", newline="", encoding="utf-8") as stream:
+        writer = csv.DictWriter(stream, fieldnames=columns, extrasaction="ignore")
+        writer.writeheader()
+        writer.writerows(row for row in records if row.get("review_required"))
 
 
 def run(config, backend_factory=None):
     """Run an experiment; backend_factory is injectable for integrations and offline tests."""
     config.validate()
+    started_utc = datetime.now(timezone.utc).isoformat()
     if backend_factory is None:
         unknown = set(config.methods) - set(backend_names())
         if unknown:
@@ -239,25 +282,31 @@ def run(config, backend_factory=None):
     target_path, mask_path, root, output, files = discover(config)
     target = read_rgb(target_path)
     mask = read_mask(mask_path, target.shape[:2])
+    validator, registration_mask, validation_meta = prepare_validation(target, mask, config, files)
     target_small, target_scale = resize_for_matching(target, config.max_image_size)
     small_mask = cv2.resize(
-        mask.astype(np.uint8),
+        registration_mask.astype(np.uint8),
         (target_small.shape[1], target_small.shape[0]),
         interpolation=cv2.INTER_NEAREST,
     ).astype(bool)
     if not small_mask.any():
-        raise ValueError("Mask vanished at matching resolution; increase max_image_size")
+        raise ValueError(
+            "Registration mask vanished; increase image/mask size or reduce validation exclusion radius/point count"
+        )
     output.mkdir(parents=True, exist_ok=True)
+    if validator is not None:
+        validator.save_reference(output, registration_mask)
     random.seed(config.seed)
     np.random.seed(config.seed)
     manifest = {
-        "started_utc": datetime.now(timezone.utc).isoformat(),
+        "started_utc": started_utc,
         "config": config.to_dict(),
         "environment": environment(),
         "target": fingerprint(target_path),
         "mask": fingerprint(mask_path),
         "images": [],
         "methods": {},
+        "validation": validation_meta,
         "evaluation": "Automated proxy QC only; no independent accuracy measurement",
     }
     for path in files:
@@ -321,9 +370,10 @@ def run(config, backend_factory=None):
                     "status": "error",
                     "reason": method_meta["setup_error"],
                     "match_seconds": None,
+                    **validation_defaults(config.validation),
                 }
             else:
-                row = _process(backend, path, target, target_scale, mask, config, folder)
+                row = _process(backend, path, target, target_scale, mask, config, folder, validator)
             row.update(
                 image=relative.as_posix(),
                 method=method,
@@ -336,7 +386,15 @@ def run(config, backend_factory=None):
             # Append a durable record without rewriting the entire experiment every pair.
             with (output / "results.jsonl").open("a", encoding="utf-8") as stream:
                 stream.write(json.dumps(row, allow_nan=False) + "\n")
-            LOG.info("%s | %s | %s %s", method, relative, row["status"], row["reason"])
+            LOG.info(
+                "%s | %s | %s %s | validation=%s %s",
+                method,
+                relative,
+                row["status"],
+                row["reason"],
+                row["validation_status"],
+                row["review_reason"],
+            )
         _write_tables(records, output, config.methods)
         del backend
         # Release cached allocator blocks before loading the next model on a small GPU.
@@ -348,6 +406,8 @@ def run(config, backend_factory=None):
             sys.modules["torch"].cuda.empty_cache()
     summary = _write_tables(records, output, config.methods)
     comparison_plots(records, output / "plots", config.methods)
+    if config.validation:
+        validation_plots(records, output / "plots", config.methods, config)
     manifest["completed_utc"] = datetime.now(timezone.utc).isoformat()
     write_json(output / "manifest.json", manifest)
     return summary

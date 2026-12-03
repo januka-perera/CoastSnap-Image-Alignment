@@ -6,6 +6,8 @@ from pathlib import Path
 import numpy as np
 from PIL import Image
 
+from .validation import validation_summary
+
 
 def _pyplot():
     import matplotlib
@@ -145,6 +147,7 @@ def summarize(records, methods):
         counts = Counter(r["status"] for r in rows)
         result[method] = {
             "attempted": len(rows),
+            **validation_summary(rows),
             **{state: counts[state] for state in ("accepted", "rejected", "error")},
             "acceptance_rate": len(accepted) / len(rows) if rows else 0.0,
             "accepted_median_fit_error_px": float(
@@ -159,3 +162,43 @@ def summarize(records, methods):
             else None,
         }
     return result
+
+
+def validation_plots(records, output, methods, config):
+    plt = _pyplot()
+    fig, axes = plt.subplots(1, 3, figsize=(15, 4))
+    bottom = np.zeros(len(methods))
+    for state in ("passed", "review", "insufficient", "error", "not_run"):
+        counts = [
+            sum(r["method"] == method and r.get("validation_status") == state for r in records)
+            for method in methods
+        ]
+        axes[0].bar(methods, counts, bottom=bottom, label=state)
+        bottom += counts
+    axes[0].set_title("Reserved-match validation outcomes")
+    axes[0].legend(fontsize="small")
+    for ax, key, limit, title in (
+        (
+            axes[1],
+            "validation_error_median_px",
+            config.validation_max_median_error,
+            "Validation median (anchor px)",
+        ),
+        (
+            axes[2],
+            "validation_error_p95_px",
+            config.validation_max_p95_error,
+            "Validation p95 (anchor px)",
+        ),
+    ):
+        for method in methods:
+            own = [r for r in records if r["method"] == method]
+            indices = [i for i, row in enumerate(own) if row.get(key) is not None]
+            ax.plot(indices, [own[i][key] for i in indices], ".", label=method)
+        ax.axhline(limit, color="red", linestyle="--", label="Review threshold")
+        ax.set_title(title)
+        ax.set_xlabel("Source image index")
+        ax.legend(fontsize="small")
+    fig.tight_layout()
+    fig.savefig(output / "validation.png", dpi=150)
+    plt.close(fig)
