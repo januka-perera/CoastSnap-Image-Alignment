@@ -1,0 +1,16 @@
+{
+  "mask_reference": "../data/target.jpg",
+  "mask": "../data/target_mask.png",
+  "images": "../data/images",
+  "output": "../results/groupwise-001",
+  "methods": ["lightglue", "flexglue"],
+  "device": "cuda",
+  "accuracy_mode": "accurate",
+  "group_neighbors": 2,
+  "group_keyframes": 3,
+  "group_rounds": 2,
+  "group_min_track_views": 3,
+  "validation": true,
+  "validation_max_median_error": 3.0,
+  "validation_max_p95_error": 8.0
+}

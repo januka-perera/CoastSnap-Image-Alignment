@@ -6,7 +6,7 @@ import logging
 from pathlib import Path
 
 from .backends import backend_names
-from .config import GraphConfig, RunConfig, resolve_config_paths
+from .config import GraphConfig, GroupwiseConfig, RunConfig, resolve_config_paths
 
 
 def parser():
@@ -89,6 +89,30 @@ def parser():
         graph.add_argument("--" + name.replace("_", "-"), type=int)
     for name in ("graph_cycle_threshold", "graph_loss_scale"):
         graph.add_argument("--" + name.replace("_", "-"), type=float)
+    groupwise = sub.add_parser(
+        "groupwise",
+        parents=[run],
+        help="Jointly register an ensemble using one annotation mask and a virtual consensus frame",
+    )
+    groupwise.add_argument(
+        "--mask-reference",
+        help="Photograph on which the one manual mask was drawn; its pose remains free",
+    )
+    for name in (
+        "group_neighbors",
+        "group_keyframes",
+        "group_rounds",
+        "group_max_points",
+        "group_max_tracks",
+        "group_max_nfev",
+        "group_mask_erosion",
+        "group_cache_images",
+        "group_min_track_views",
+        "group_max_canvas_pixels",
+    ):
+        groupwise.add_argument("--" + name.replace("_", "-"), type=int)
+    for name in ("group_track_radius", "group_cycle_threshold", "group_loss_scale"):
+        groupwise.add_argument("--" + name.replace("_", "-"), type=float)
     mask = sub.add_parser("mask", help="Draw a target mask interactively or load polygon JSON")
     mask.add_argument("--target", type=Path, required=True)
     mask_source = mask.add_mutually_exclusive_group(required=True)
@@ -180,6 +204,12 @@ def main(argv=None):
             launch_comparison(
                 args.images, args.target, preload=args.preload, cache_mb=args.cache_mb
             )
+        elif args.command == "groupwise":
+            from .groupwise_pipeline import run_groupwise
+
+            summary = run_groupwise(config_from_args(args, GroupwiseConfig))
+            print(json.dumps(summary, indent=2))
+            return 0 if all(value["accepted"] > 0 for value in summary.values()) else 1
         elif args.command == "graph":
             from .graph_pipeline import run_graph
 

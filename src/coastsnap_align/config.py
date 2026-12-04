@@ -212,11 +212,13 @@ class RunConfig:
 
 def resolve_config_paths(data, base: Path):
     """Resolve file paths relative to the configuration file, not the working directory."""
-    for key in {"target", "images", "mask", "output"} & data.keys():
+    for key in {"target", "mask_reference", "images", "mask", "output"} & data.keys():
         if not isinstance(data[key], str) or not data[key]:
             raise ValueError(f"{key} must be a nonempty path string")
     return {
-        k: str((base / v).resolve()) if k in {"target", "images", "mask", "output"} else v
+        k: str((base / v).resolve())
+        if k in {"target", "mask_reference", "images", "mask", "output"}
+        else v
         for k, v in data.items()
     }
 
@@ -251,3 +253,66 @@ class GraphConfig(RunConfig):
             value = getattr(self, name)
             if type(value) not in (int, float) or not math.isfinite(value) or value <= 0:
                 raise ValueError(f"{name} must be finite and positive")
+
+
+@dataclass
+class GroupwiseConfig(RunConfig):
+    """Separate ensemble workflow; mask_reference supplies annotation coordinates only."""
+
+    mask_reference: str = ""
+    group_neighbors: int = 2
+    group_keyframes: int = 3
+    group_rounds: int = 2
+    group_max_points: int = 200
+    group_max_tracks: int = 5000
+    group_max_nfev: int = 100
+    group_mask_erosion: int = 2
+    group_cache_images: int = 8
+    group_min_track_views: int = 3
+    group_track_radius: float = 3.0
+    group_cycle_threshold: float = 12.0
+    group_loss_scale: float = 4.0
+    group_max_canvas_pixels: int = 40_000_000
+
+    def validate(self):
+        if not self.mask_reference:
+            self.mask_reference = self.target
+        if (
+            self.target
+            and self.mask_reference
+            and Path(self.target).resolve() != Path(self.mask_reference).resolve()
+        ):
+            raise ValueError(
+                "target and mask_reference must refer to the same annotation photograph"
+            )
+        self.target = self.mask_reference  # Reuse input discovery; no pose is fixed by this field.
+        super().validate()
+        if self.model != "homography":
+            raise ValueError("The groupwise workflow requires model=homography")
+        for name in ("group_neighbors", "group_keyframes", "group_mask_erosion"):
+            if type(getattr(self, name)) is not int or getattr(self, name) < 0:
+                raise ValueError(f"{name} must be a nonnegative integer")
+        for name in (
+            "group_rounds",
+            "group_max_points",
+            "group_max_tracks",
+            "group_max_nfev",
+            "group_cache_images",
+            "group_min_track_views",
+            "group_max_canvas_pixels",
+        ):
+            if type(getattr(self, name)) is not int or getattr(self, name) < 1:
+                raise ValueError(f"{name} must be a positive integer")
+        if self.group_max_points < 4 or self.group_max_tracks < 4 or self.group_min_track_views < 2:
+            raise ValueError(
+                "Require at least four group points/tracks and at least two views per track"
+            )
+        for name in ("group_track_radius", "group_cycle_threshold", "group_loss_scale"):
+            value = getattr(self, name)
+            if type(value) not in (int, float) or not math.isfinite(value) or value <= 0:
+                raise ValueError(f"{name} must be finite and positive")
+
+    def to_dict(self):
+        values = super().to_dict()
+        values.pop("target")
+        return values

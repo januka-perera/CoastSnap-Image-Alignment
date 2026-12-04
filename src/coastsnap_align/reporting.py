@@ -164,7 +164,7 @@ def summarize(records, methods):
     return result
 
 
-def validation_plots(records, output, methods, config):
+def validation_plots(records, output, methods, config, pixel_label="anchor px"):
     plt = _pyplot()
     fig, axes = plt.subplots(1, 3, figsize=(15, 4))
     bottom = np.zeros(len(methods))
@@ -182,13 +182,13 @@ def validation_plots(records, output, methods, config):
             axes[1],
             "validation_error_median_px",
             config.validation_max_median_error,
-            "Validation median (anchor px)",
+            f"Validation median ({pixel_label})",
         ),
         (
             axes[2],
             "validation_error_p95_px",
             config.validation_max_p95_error,
-            "Validation p95 (anchor px)",
+            f"Validation p95 ({pixel_label})",
         ),
     ):
         for method in methods:

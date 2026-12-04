@@ -8,7 +8,7 @@ import cv2
 import numpy as np
 from PIL import Image
 
-from coastsnap_align.config import GraphConfig, RunConfig
+from coastsnap_align.config import GraphConfig, GroupwiseConfig, RunConfig
 from coastsnap_align.geometry import project
 from coastsnap_align.pipeline import run
 
@@ -16,7 +16,9 @@ from coastsnap_align.pipeline import run
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--device", default="cuda")
-    parser.add_argument("--workflow", choices=("single-target", "graph"), default="single-target")
+    parser.add_argument(
+        "--workflow", choices=("single-target", "graph", "groupwise"), default="single-target"
+    )
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--accuracy-mode", choices=("standard", "accurate"), default="standard")
     parser.add_argument("--flex-descriptor-size", type=int)
@@ -46,7 +48,7 @@ def main():
     Image.fromarray(target).save(inputs / "target.png")
     Image.fromarray(source).save(sources / "source.png")
     truth = {"source.png": np.array([[1, 0, -17], [0, 1, -11], [0, 0, 1.0]])}
-    if args.workflow == "graph":
+    if args.workflow in ("graph", "groupwise"):
         matrix = np.array([[1.005, 0.012, -25], [-0.008, 0.995, 16], [0.00002, -0.00003, 1]])
         second = cv2.warpPerspective(target, np.linalg.inv(matrix), (640, 480))
         Image.fromarray(second).save(sources / "source2.png")
@@ -54,7 +56,9 @@ def main():
     mask = np.zeros((480, 640), np.uint8)
     mask[25:-25, 25:-25] = 255
     Image.fromarray(mask).save(inputs / "mask.png")
-    config_class = GraphConfig if args.workflow == "graph" else RunConfig
+    config_class = {"single-target": RunConfig, "graph": GraphConfig, "groupwise": GroupwiseConfig}[
+        args.workflow
+    ]
     config = config_class(
         target=str(inputs / "target.png"),
         images=str(sources),
@@ -69,7 +73,11 @@ def main():
         flex_refine=args.flex_refine,
         validation=args.validation,
     )
-    if args.workflow == "graph":
+    if args.workflow == "groupwise":
+        from coastsnap_align.groupwise_pipeline import run_groupwise
+
+        summary = run_groupwise(config)
+    elif args.workflow == "graph":
         from coastsnap_align.graph_pipeline import run_graph
 
         summary = run_graph(config)
@@ -82,17 +90,41 @@ def main():
     evaluation = {}
     checks = np.array([[x, y] for y in range(60, 420, 60) for x in range(60, 580, 60)])
     for row in rows:
-        key = f"{row['method']}/{row['image']}" if args.workflow == "graph" else row["method"]
+        key = (
+            f"{row['method']}/{row['image']}"
+            if args.workflow in ("graph", "groupwise")
+            else row["method"]
+        )
         if row["status"] != "accepted":
             evaluation[key] = {"passed": False, "reason": row["reason"]}
             continue
-        errors = np.linalg.norm(
-            project(checks, np.array(row["source_to_target"]))
-            - project(checks, truth[row["image"]]),
-            axis=1,
-        )
+        if args.workflow == "groupwise":
+            own_reference = next(
+                (
+                    np.array(r["source_to_consensus"])
+                    for r in rows
+                    if r["method"] == row["method"]
+                    and r.get("is_mask_reference")
+                    and r["status"] == "accepted"
+                ),
+                None,
+            )
+            if own_reference is None:
+                evaluation[key] = {"passed": False, "reason": "Annotation image not registered"}
+                continue
+            expected = own_reference @ (
+                np.eye(3) if row.get("is_mask_reference") else truth[row["image"]]
+            )
+            matrix = np.array(row["source_to_consensus"])
+        else:
+            expected, matrix = truth[row["image"]], np.array(row["source_to_target"])
+        errors = np.linalg.norm(project(checks, matrix) - project(checks, expected), axis=1)
         evaluation[key] = {
-            "passed": bool(np.max(errors) < 3 and not row.get("review_required", False)),
+            "passed": bool(
+                np.max(errors) < 3
+                and not row.get("review_required", False)
+                and row.get("consensus_refinement_used", True)
+            ),
             "grid_median_error_px": float(np.median(errors)),
             "grid_max_error_px": float(np.max(errors)),
             "validation_status": row["validation_status"],

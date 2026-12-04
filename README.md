@@ -8,6 +8,8 @@ quality thresholds, metrics and reports. Inference runs sequentially on one NVID
 GPU, so models do not compete for GPU memory. CPU execution is also supported.
 Use `run` for independent single-target registration, or `graph` to connect images
 through neighbours and jointly refine their homographies.
+The separate `groupwise` workflow uses one manual mask, automatic mask transfer,
+and joint estimation of all image poses and shared landmarks in a virtual frame.
 
 ## Install on the processing machine
 
@@ -169,6 +171,150 @@ Exit codes: `0` means every selected method accepted at least one image; `1`
 means at least one method accepted none (inspect the retained results); `2`
 means a configuration, input or fatal I/O error. Individual rejected/error pairs
 are always reported, even when the command exits successfully overall.
+
+## Groupwise registration with one manually drawn mask
+
+`groupwise` is a third, separate workflow. The existing `run` and `graph` commands
+keep their current behaviour. LightGlue and FlexGlue each estimate their own
+ensemble solution; neither uses the other method's fitted correspondences.
+
+| Workflow | Geometric model and output frame |
+| --- | --- |
+| `run` | Fit each photograph directly to one fixed target |
+| `graph` | Jointly refine graph-connected homographies in a fixed anchor frame |
+| `groupwise` | Jointly estimate every image homography and shared 2-D landmark positions; use a collectively defined virtual frame |
+
+Provide **one photograph and the one stable-land mask drawn on it**. Reuse an
+existing mask from the interactive editor; no per-image masks are required.
+The photograph supplies the annotation's coordinates and remains free to move
+in the group solution. The command requires at least three photographs including
+this annotation photograph. It is included exactly once even if it is also in
+the source directory.
+
+Edit [examples/run-groupwise.json](examples/run-groupwise.json), then run:
+
+```powershell
+python -m coastsnap_align groupwise --config examples/run-groupwise.json
+```
+
+The new JSON field is `mask_reference`, rather than a fixed geometric `target`.
+Its path, `mask`, `images`, and `output` are relative to the JSON file. CLI paths
+are relative to the current directory. The shared CLI's `--target` is accepted
+as a compatibility alias when `mask_reference` is absent; it still supplies only
+the annotation photograph in this workflow. The example enables accurate
+matching and CUDA. FlexGlue refinement has the same memory/download requirements
+described below; `--no-flex-refine` can override it.
+
+The process is:
+
+1. **Reserve independent validation tracks.** Detect SIFT observations and match
+   candidate image pairs using mutual descriptor-ratio tests. Build tracks seen
+   in at least three images, without RANSAC or registration-error filtering.
+   Reserve at most the configured validation-point budget per image and exclude
+   those observations and their neighbourhoods from *every* fitting stage,
+   including the initial unmasked pass. Raw reservations are shared by both methods.
+2. **Obtain a rough ensemble alignment.** Match a sparse graph of filename
+   neighbours and evenly spaced interior keyframes across the entire set.
+   There is no required star of matches to `mask_reference`. This initial pass
+   uses the full images, except validation exclusions, so that mask transfer
+   does not require a pre-existing registration. RANSAC, footprint checks,
+   spatial coverage, overlap and measured-triangle consistency reject weak pairs.
+3. **Build multi-image feature tracks.** Merge nearby observations within each
+   image, including FlexGlue's pair-dependent coordinates. Reject inconsistent
+   merges that would place two distinct observations from one image in one
+   track. Default fitting tracks need observations in three images.
+4. **Jointly optimize poses and landmarks.** Optimize all eight homography
+   parameters of **every supported image, including the annotation image**, and
+   the two coordinates of each shared landmark. Residuals project landmarks
+   back into the original image planes. A robust loss, weak pose regularization,
+   coordinate normalization and analytic sparse Jacobian support the solve.
+   Eight collective mean-pose constraints define the otherwise arbitrary
+   projective frame; no image pose is fixed. A temporary identity used for tree
+   initialization is only a coordinate choice and is not held fixed by the solver.
+5. **Automatically transfer the single mask.** Use the relative transformations
+   between the moving annotation photograph and every other photograph to
+   generate stable-land masks. Erode working masks conservatively. Rematch only
+   eligible stable-land features, rebuild tracks and jointly refine again.
+   By default there are two complete masked matching/refinement rounds after
+   the rough pass. Land validation-track membership is frozen after the rough
+   mask transfer, without selecting tracks according to their final errors.
+6. **Validate and export.** For each held-out observation, predict its position
+   from the other images in that track, excluding the image being scored. At
+   least two other observations are required. Flag large median/p95 errors or
+   insufficient support, then warp each original independently to the final
+   virtual canvas. A bounded median thumbnail is generated for inspection only;
+   it is never used as a registration target or blended into the dated outputs.
+
+The mask can only be transferred into the supported connected component that
+contains its annotation image. Disconnected, corrupt and insufficient-track
+images remain explicit result rows. A rough alignment can fail or place the
+mask incorrectly; inspect `propagated_mask.png` and validation results on
+difficult images. The workflow does not guarantee that all inputs will register.
+Solver failures retain a geometrically checked provisional consensus, report
+`used: false` with a reason, and flag any exported fitted images for review.
+They do not silently switch to the `run` or `graph` workflow.
+
+The canvas width and height are the median original dimensions of the connected
+ensemble. Its projective orientation/position/scale follow the collective frame,
+not the original annotation canvas. A single homography per image remains the
+model: no 3-D reconstruction, terrain model or spatially varying deformation
+is estimated. The median preview should not be interpreted as a dated shoreline.
+
+Group-specific controls, available in JSON using underscores, are:
+
+| CLI option | Default | Meaning |
+| --- | --- | --- |
+| `--group-neighbors` | 2 | Filename neighbours on each side |
+| `--group-keyframes` | 3 | Interior, evenly spaced images linked across the set |
+| `--group-rounds` | 2 | Masked rematching/refinement rounds after the rough pass |
+| `--group-max-points` | 200 | Spatially distributed inlier cap per measured edge |
+| `--group-max-tracks` | 5000 | Fitting-track budget, spread across participating images |
+| `--group-min-track-views` | 3 | Required image observations per fitting track; minimum 2 |
+| `--group-track-radius` | 3 | Same-image observation merge radius in original pixels |
+| `--group-max-nfev` | 100 | Solver evaluation limit per refinement |
+| `--group-loss-scale` | 4 | Soft-L1 transition in median-image-equivalent pixels |
+| `--group-cycle-threshold` | 12 | Triangle/edge consistency and final fitting QC threshold |
+| `--group-mask-erosion` | 2 | Automatic-mask erosion radius in working pixels |
+| `--group-cache-images` | 8 | Working RGB cache size |
+| `--group-max-canvas-pixels` | 40000000 | Upper bound on canvas area |
+
+Filename order is not EXIF time or visual-neighbour retrieval. Increasing
+neighbours/keyframes adds possible paths and matching cost. The rough pass and
+two masked rounds require more matching than `graph`; SIFT preparation is shared
+and recorded separately. Global refinement and SIFT run on CPU, and the selected
+matcher runs on `--device`. Defaults are experimental starting settings.
+
+Additional outputs under each `<method>/` are `group.json`, `rounds.json`,
+`training_tracks.npz`, `validation_tracks.npz`, `edges/*.npz`,
+`consensus_mask.png`, `mask_reference_aligned.png`, and `consensus_preview.png`
+with its scale metadata. `group.json` records `fixed_image: null` and every
+original-image-to-consensus matrix. Per-image `result.json` uses
+`source_to_consensus`; all original observations remain in the NPZ artifacts.
+The usual `aligned_<method>`, `review_<method>`, `review.csv`, numerical plots and
+per-image propagated masks are also produced. Use a fresh output directory.
+
+Both counts and the acceptance-rate denominator **include the annotation
+photograph** in `groupwise`. Old `run`/`graph` source-only denominators are unchanged.
+SIFT validation tracks need not include the annotation image. Their stable-land
+eligibility can differ between methods after automatic rough mask transfer;
+compare support/coverage alongside their errors. Raw reservations are identical
+and are excluded from both methods' coarse and masked fits.
+
+Validation uses the same configurable median/p95 limits (3/8 by default), but
+errors are expressed in **median-image-diagonal-equivalent original pixels**:
+each native image residual is multiplied by the median connected-image diagonal
+divided by that image's diagonal. Native median/p95 errors are also reported as
+`validation_error_median_native_px` / `validation_error_p95_native_px`. These units
+are distinct from the original-anchor pixels used by `run` and `graph`.
+
+Review flags preserve fitted images; validation does not automatically delete or
+refit them. For Space-toggle review, use the same method's
+`mask_reference_aligned.png` as `compare --target` and its `aligned_<method>` or
+`review_<method>` folder as `--images`. This is a transformed photograph for
+display, not a fixed target used by optimization. The median preview is a
+thumbnail and is not a full-resolution comparison target. Each method has its
+own consensus frame; shared canvas dimensions do not imply identical cross-method
+pixel coordinates.
 
 ## Co-align with a masked homography graph
 
@@ -734,6 +880,19 @@ grid. CPU runs can use `--device cpu --max-image-size 384 --max-keypoints 512
 --flex-descriptor-size 384 --no-flex-refine`. Automated graph tests additionally
 cover failed direct-anchor matches recovered through neighbours, wrong measured
 cycles, disconnected/corrupt files, resizing coordinates and optimizer fallback.
+
+For the separate groupwise workflow, including one unmasked rough pass, two
+masked rounds, shared-landmark refinement and held-out multi-view validation:
+
+```bash
+python scripts/smoke_matchers.py --workflow groupwise --device cuda --output results/neural-groupwise-smoke
+```
+
+Its known-transform grid check compares relative image geometry in the estimated
+consensus frame, whose absolute coordinates are arbitrary. Automated tests also
+verify the analytic Jacobian, movement of the annotation image, collective gauge,
+invariance of mask transfer to a common frame change, conflicting-track handling,
+and exclusion of held-out observations from coarse and masked fitting stages.
 
 To exercise full-depth matching, balanced target selection and RoMa refinement:
 
